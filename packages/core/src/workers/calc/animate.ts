@@ -71,6 +71,7 @@ export interface Player {
   play: boolean;
   pen: Pen;
   animation?: Animation;
+  currentAnimation?: number;
   currentFrame?: Frame;
   currentFrameIndex?: number;
   originalState?: Pen; // 原始状态
@@ -400,18 +401,24 @@ export function patchGroupAnimations(update: Pen[] = [], structural = false) {
 }
 
 export function onStartAnimate(e: MessageEvent) {
-  const { penIds, animationMap, connectedLines, groupPens } = e.data;
+  const { penIds, animationMap, currentAnimationMap, connectedLines, groupPens } = e.data;
   const groupPenMap = new Map<string, Pen>((groupPens || []).map((pen: Pen) => [pen.id, pen]));
   if (!penIds || penIds.length === 0) {
     return;
   }
 
-  if (!animateTimer) {
-    animateTimer = requestAnimationFrame(animate);
-  }
-
   for (const id of penIds) {
-    // 继续播放
+    const pen = penMap.get(id);
+    const animation = animationMap[id];
+    if (!pen || !animation) {
+      continue;
+    }
+    const currentAnimation = currentAnimationMap?.[id] ?? pen.currentAnimation ?? 0;
+    // 同一动画继续播放；切换动画先恢复旧状态，再创建新的播放器。
+    if (players[id] && players[id].currentAnimation !== currentAnimation) {
+      stopPlayers([id]);
+    }
+    pen.currentAnimation = currentAnimation;
     if (players[id]) {
       if (!players[id].play && players[id].pausedAt) {
         players[id].lastTime += performance.now() - players[id].pausedAt;
@@ -421,16 +428,11 @@ export function onStartAnimate(e: MessageEvent) {
       continue;
     }
 
-    const pen = penMap.get(id);
-    const animation = animationMap[id];
-    if (!pen || !animation) {
-      continue;
-    }
-
     players[id] = {
       play: true,
       pen: structuredClone(pen) as Pen,
       animation,
+      currentAnimation,
       counter: 1,
       lastTime: 0,
     };
@@ -478,6 +480,10 @@ export function onStartAnimate(e: MessageEvent) {
     }
   }
   rebuildGroupAnimations(groupPens);
+  // 停止旧播放器可能取消帧循环，切换完成后统一恢复调度。
+  if (!animateTimer && Object.keys(players).length) {
+    animateTimer = requestAnimationFrame(animate);
+  }
 }
 
 export function onPauseAnimate(e: MessageEvent) {

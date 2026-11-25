@@ -4939,6 +4939,7 @@ export class Meta2d extends HTMLElement {
     const gifPenIds = [];
     const animatePenIds = [];
     const animationMap: { [penId: string]: Animation } = {};
+    const currentAnimationMap: Record<string, number> = {};
     const connectedLines: { [peiId: string]: ConnectLine[] } = {};
     const groupPenMap = new Map<string, Pen>();
 
@@ -4954,6 +4955,7 @@ export class Meta2d extends HTMLElement {
         continue;
       }
 
+      pen.play = state;
       animatePenIds.push(pen.id);
       if (pen.children?.length) {
         for (const child of getAllPens(this.penMap, [pen])) groupPenMap.set(child.id, child);
@@ -4967,15 +4969,19 @@ export class Meta2d extends HTMLElement {
       } else {
         animationMap[pen.id] = pen.animations[pen.currentAnimation ?? 0];
       }
+      currentAnimationMap[pen.id] = pen.currentAnimation ?? 0;
 
       if (pen.connectedLines) {
         connectedLines[pen.id] = pen.connectedLines;
       }
     }
 
-    // 发送 GIF 播放状态更新到 render Worker
-    if (gifPenIds.length) {
-      this.renderWorker.postMessage({ action: WorkerMessage.UpdateAnimateState, penIds: gifPenIds, state });
+    // 连线绘制也依赖播放状态，必须与 GIF 一起同步到 render Worker。
+    const playPenIds = [...new Set([...gifPenIds, ...animatePenIds])];
+    if (playPenIds.length) {
+      this.renderWorker.postMessage({
+        action: WorkerMessage.UpdateAnimateState, penIds: playPenIds, state, currentAnimationMap,
+      });
     }
 
     // 发送普通动画控制到 calc Worker
@@ -4984,6 +4990,7 @@ export class Meta2d extends HTMLElement {
         action: animateAction,
         penIds: animatePenIds,
         animationMap,
+        currentAnimationMap,
         connectedLines,
         groupPens: Array.from(groupPenMap.values()),
       });
