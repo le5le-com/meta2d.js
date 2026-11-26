@@ -52,7 +52,17 @@ export function dispatchEvent(this: Meta2d, pen: Pen, typeOrEvents?: EventType |
 
     // 判断条件是否成立
     if (shouldExecute.call(this, pen, event)) {
-      executeActions.call(this, pen, actions);
+      if (event.confirm) {
+        this.eventConfirmQueue = this.eventConfirmQueue
+          .then(async () => {
+            if (await this.popconfirm?.showModal(pen, event.confirmTitle)) {
+              executeActions.call(this, pen, actions);
+            }
+          })
+          .catch((error) => console.warn('[meta2d] 二次确认执行失败:', error));
+      } else {
+        executeActions.call(this, pen, actions);
+      }
     }
   }
 }

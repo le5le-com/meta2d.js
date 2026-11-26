@@ -136,6 +136,7 @@ import { default as mitt, Emitter } from 'mitt';
 import { snapdom } from '@zumer/snapdom';
 import { executeActions, shouldExecute, isRelated } from './meta2d-event';
 import { Dialog } from './component/dialog';
+import { Popconfirm } from './component/popconfirm';
 import { Tooltip } from './component/tooltip';
 import { MessageBox, MessageOptions, closeAll, refreshMessageBoxes } from './component/messageBox';
 import { ViewMap } from './map';
@@ -236,6 +237,8 @@ export class Meta2d extends HTMLElement {
   inputElement: HTMLElement;
 
   dialog?: Dialog;
+  popconfirm?: Popconfirm;
+  eventConfirmQueue: Promise<void> = Promise.resolve();
   tooltip?: Tooltip;
   resizeObserver?: ResizeObserver;
   private viewportWidth = 0;
@@ -814,6 +817,7 @@ export class Meta2d extends HTMLElement {
     this.clientRect = this.topElement.getBoundingClientRect();
 
     this.tooltip = new Tooltip(this);
+    this.popconfirm = new Popconfirm(this);
   }
 
   private preventEvent(e: MouseEvent) {
@@ -5136,6 +5140,8 @@ export class Meta2d extends HTMLElement {
     this.hoverMoveFrame && cancelAnimationFrame(this.hoverMoveFrame);
     this.map?.destroy();
     this.map = undefined;
+    this.popconfirm?.destroy();
+    this.popconfirm = undefined;
     this.tooltip?.destroy();
     this.tooltip = undefined;
     this.toPngCallbacks.clear();
