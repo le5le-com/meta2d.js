@@ -1,7 +1,7 @@
 import { Dialog } from './component/dialog';
 import { inArray, inRange } from './math';
 import { Meta2d } from './meta2d';
-import { Condition, Event, EventType, Pen, PenAction, PenActionType, TargetType } from './models';
+import { Condition, Event, EventType, Pen, PenAction, PenActionType, PenCategory, TargetType } from './models';
 import { WorkerMessage } from './types';
 import { getLocalVars, getter, getURLParams, replaceStringTemplateVars } from './utils';
 
@@ -244,7 +244,13 @@ function onSetProps(this: Meta2d, pen: Pen, e: PenAction) {
     const _value: any = {};
     for (let key in value) {
       if (value[key]?.id) {
-        _value[key] = this.penMap.get(value[key].id)?.[value[key].key];
+        const source = this.penMap.get(value[key].id);
+        const sourceKey = value[key].key;
+        // 旧交互字段仍可绑定，但方向数据应读取来源图元的当前动画。
+        const lineAnimation = source?.animations?.[source.currentAnimation ?? 0]?.lineAnimation;
+        _value[key] = sourceKey === 'animateReverse'
+          ? (lineAnimation ? lineAnimation.reverse ?? false : undefined)
+          : source?.[sourceKey];
       } else {
         if (typeof value[key] === 'string' && value[key].includes('${')) {
           _value[key] = replaceStringTemplatePenVars(value[key], pen, vars);
@@ -263,9 +269,25 @@ function onSetProps(this: Meta2d, pen: Pen, e: PenAction) {
         }
       }
     }
-    let vals = [];
+    const { animateReverse, ...props } = _value;
+    const reverse = animateReverse === true || animateReverse === 'true'
+      ? true
+      : animateReverse === false || animateReverse === 'false' ? false : undefined;
+    const vals: Partial<Pen>[] = [];
     pens.forEach((pen: Pen) => {
-      vals.push({ id: pen.id, ..._value });
+      const val: Partial<Pen> = { id: pen.id, ...props };
+      const index = pen.currentAnimation ?? 0;
+      const animations = val.animations ?? pen.animations;
+      if (reverse !== undefined && pen.category === PenCategory.Line && animations?.[index]?.lineAnimation) {
+        // 各目标独立生成补丁，保留其他动画；由现有 Worker 同步机制更新播放器并保留进度。
+        val.animations = animations.map((animation, i) => i === index ? {
+          ...animation,
+          lineAnimation: { ...animation.lineAnimation, reverse },
+        } : animation);
+      }
+      if (Object.keys(val).length > 1) {
+        vals.push(val);
+      }
     });
     vals.length && this.setValue(vals, { preventEvent: true });
     return;
