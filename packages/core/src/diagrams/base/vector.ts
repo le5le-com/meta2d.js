@@ -592,6 +592,51 @@ export function getVectorImage(src: string): VectorImageSource | undefined {
   return entry.img;
 }
 
+/**
+ * 预加载图元（含引用的共享几何、裁剪组）里的全部图片。
+ */
+export function preloadVectorImages(
+  pens: Pen[],
+  resolve: (id: string) => VectorGeom | undefined = getVector,
+): Promise<void> {
+  const srcs = new Set<string>();
+  const seen = new Set<string>();
+  const walk = (items: VectorItem[] | undefined, depth: number) => {
+    if (!items || depth > MAX_DEPTH) return;
+    for (const item of items) {
+      if (item.t === 'i') {
+        item.src && srcs.add(item.src);
+      } else if (item.t === 'c') {
+        walk(item.items, depth + 1);
+      } else if (item.t === 'r' && !seen.has(item.id)) {
+        seen.add(item.id);
+        walk(resolve(item.id)?.items, depth + 1);
+      }
+    }
+  };
+  pens.forEach((pen) => pen.vector && walk(pen.vector.items, 0));
+  return Promise.all(
+    [...srcs].map((src) => {
+      let entry = imageCache.get(src);
+      if (entry?.img || entry?.failed) return undefined;
+      if (!entry) {
+        entry = {};
+        imageCache.set(src, entry);
+      }
+      const e = entry;
+      return loadVectorImage(src).then(
+        (img) => {
+          e.img = img;
+          imageListeners.forEach((cb) => cb(src));
+        },
+        () => {
+          e.failed = true;
+        },
+      );
+    }),
+  ).then(() => undefined);
+}
+
 function drawImageItem(ctx: Ctx, item: VectorImageItem, img: VectorImageSource | undefined) {
   if (!img || !item.src) {
     return;
@@ -761,8 +806,8 @@ export function drawVector(ctx: Ctx, pen: Pen, opts: VectorDrawOptions = {}) {
   const worldPx = px / k; // 世界 1 单位 = 多少设备像素
   const onePx = worldPx > 0 ? 1 / worldPx : 1;
   const minLw = pen.lineWidth > 1 ? pen.lineWidth : onePx;
-  // '$lw'：线宽跟随图元。lineWidth 为 0 表示不描边，没有设置时 1 像素
-  const penLw = pen.lineWidth > 0 ? Math.max(pen.lineWidth, onePx) : onePx;
+  // '$lw'：线宽跟随图元。lineWidth 为 0 表示不描边（与原生图元一致），没有设置时 1 像素
+  const penLw = pen.lineWidth === 0 ? 0 : pen.lineWidth > 0 ? Math.max(pen.lineWidth, onePx) : onePx;
 
   drawItems(
     ctx,

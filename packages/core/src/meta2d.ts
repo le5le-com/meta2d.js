@@ -2006,8 +2006,19 @@ export class Meta2d extends HTMLElement {
   }
 
   getData() {
-    const data = structuredClone(this.data);
+    // vector共享几何不参与深拷贝
+    const vectors = this.data.vectors;
+    this.data.vectors = undefined;
+    let data: Meta2dData;
+    try {
+      data = structuredClone(this.data);
+    } finally {
+      this.data.vectors = vectors;
+    }
+    delete data.vectors;
     const pens = Array.from(this.penMap.values()).sort((a, b) => a.index - b.index);
+    const referencedVectors = this.collectReferencedVectors(pens);
+    referencedVectors && (data.vectors = referencedVectors);
     for (const pen of pens) {
 
       // 克隆图元对象，避免修改 penMap 中的原始数据
