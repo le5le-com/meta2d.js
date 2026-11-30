@@ -1377,7 +1377,7 @@ export class Meta2d {
     }
   }
 
-  dirtyData(active?:boolean){
+  dirtyData(active?:boolean, threshold: number){
     //获取画布脏数据
     const pens = this.store.data.pens;
     const width = this.store.data.width || this.store.options.width;
@@ -1413,7 +1413,7 @@ export class Meta2d {
     }
     if(!width||!height){
       //2d 偏移量很大
-      let outpens = findOutliersByZScore(pens);
+      let outpens = findOutliersByZScore(pens, threshold);
       outpens.forEach((item)=>{
         let repeat = dirtyPens.filter((_item)=>_item.id===item.id);
         if(!repeat.length){
@@ -1427,8 +1427,13 @@ export class Meta2d {
     return dirtyPens;
   }
 
-  clearDirtyData(){
-    let dirtyPens = this.dirtyData();
+  clearDirtyData(unlock=false, threshold: number){
+    let dirtyPens = this.dirtyData(false, threshold);
+    if(unlock) {
+      dirtyPens.forEach((item)=>{
+        item.locked = 0;
+      })
+    }
     this.delete(dirtyPens,true);
   }
 
