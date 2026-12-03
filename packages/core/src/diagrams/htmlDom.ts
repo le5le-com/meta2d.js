@@ -11,6 +11,8 @@ interface HtmlPen extends Pen {
   html: {
     content: string;
     iframe?: boolean;
+    /** 当前 html 内容中使用到的网络资源 url 地址列表 */
+    resources?: string[];
     _width: number;
     _height: number;
   },
