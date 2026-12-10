@@ -946,7 +946,7 @@ export function handleDblclick(this: Meta2d, e: MouseEvent) {
  * `preventDefault()` 要在真实事件上调用，状态机迁移不能乱序，`e.movementX/movementY`
  * 是逐事件增量、丢事件就会丢位移。
  */
-function requestPick(this: Meta2d, x: number, y: number): void {
+export function requestPick(this: Meta2d, x: number, y: number): void {
   this.pendingPick = { x, y };
   // A/B 开关：关掉合并即退回逐事件拾取，用于现场比对 hover 延迟（见 Options）
   if (this.options.disablePickCoalescing) {

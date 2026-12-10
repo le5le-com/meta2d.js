@@ -31,6 +31,7 @@ import { s8, setter } from './utils';
 import { fetchImage } from './workers/utility/image';
 import { DragAnchorType } from './workers/hover/const';
 import { dispatchEvent } from './meta2d-event';
+import { requestPick } from './meta2d-mouse';
 import { applyCollaboratePatch, onCollaborateCallback } from './workers/utility/collaborate';
 import { probe } from './perf/probe';
 
@@ -970,6 +971,11 @@ function onPatch(this: Meta2d, e: MessageEvent) {
     this.hoverCp = undefined;
     this.hoverWorker.postMessage({ action: WorkerMessage.Hover, pen: undefined });
     this.renderWorker.postMessage({ action: WorkerMessage.Hover });
+    // 鼠标仍在画布内且未按下时，按当前位置重新拾取；否则图元尺寸变化（如菜单折叠改宽度）后
+    // hover 一直为空，鼠标不动时再次点击不会派发到图元，必须移动一下才能恢复
+    if (this.lastMove && !this.mousedown) {
+      requestPick.call(this, this.lastMove.x, this.lastMove.y);
+    }
   }
   if (e.data.add) {
     const removedIds = new Set<string>((e.data.remove || []).map((pen: Pen) => pen.id));
