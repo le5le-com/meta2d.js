@@ -2303,9 +2303,11 @@ export function ctxDrawPath(
       ctx.restore();
     }
 
-    const progress =
+    let progress =
       (pen.calculative.progress - (pen.calculative.min || 0)) /
       ((pen.calculative.max || 1) - (pen.calculative.min || 0));
+    // 将 progress 值限制在 0 到 1 之间
+    progress = Math.max(0, Math.min(1, progress));
     if (progress != null && !isNaN(progress)) {
       // 从左往右 x, y, x + width * progress, y
       // 从右往左 ex, y, x + width * (1-progress), y
