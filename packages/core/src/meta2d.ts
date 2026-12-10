@@ -2309,6 +2309,13 @@ export class Meta2d extends HTMLElement {
       return false;
     }
     dealData(pens, this.penMap);
+    // GIF 初始播放状态必须在 patch 发往 calc 之前设好：
+    // calc 回传的 add 会覆盖 penMap，晚设置会让首次下载完成后读到 play 为空而不播放
+    for (const pen of pens) {
+      if (pen.type === 'gif' && pen.autoPlay) {
+        pen.play = PlayState.Playing;
+      }
+    }
 
     let beforeUpdate: Pen[];
     let update: Pen[];
@@ -2427,9 +2434,6 @@ export class Meta2d extends HTMLElement {
     for (const pen of pens) {
       if (pen.image) {
         if (pen.type === 'gif') {
-          if (pen.autoPlay) {
-            pen.play = PlayState.Playing;
-          }
           if (this.imageStates[pen.image]) {
             gifPens.push(patchClone(pen, { image: pen.image, play: pen.play }));
           } else {
