@@ -1,4 +1,17 @@
 import { clearIframes, commonAnchors, commonPens, cube, vector, updateIframes, reset, updateFormData } from './diagrams';
+import {
+  clearDynamicErrors,
+  compileDynamicComponent,
+  createDynamicPenData,
+  dynamicComponentCanvasDraw,
+  DynamicComponentDef,
+  DynamicComponentError,
+  dynamicComponentNames,
+  dynamicComponentPath,
+  getDynamicErrors,
+  refreshDynamicPens,
+  validateDynamicComponentDef,
+} from './diagrams/dynamicComponent';
 import { collectVectorRefs, getVector, setVectors, VectorGeom } from './vector';
 import { EventType, Handler, WildcardHandler } from 'mitt';
 import { Canvas } from './canvas';
@@ -1308,6 +1321,8 @@ export class Meta2d {
       updateIframes(data.pens);
       this.setBackgroundImage(data.bkImage, data);
       Object.assign(this.store.data, data);
+      // 动态组件需在 makePen 之前注册，图元创建时才能找到绘制函数
+      this.loadDynamicComponents();
       // 矢量图元（CAD 块等）的共享几何：同步到全局仓库，供跨图纸复制粘贴的图元兜底解析
       setVectors(this.store.data.vectors);
       this.store.data.pens = [];
@@ -1491,6 +1506,139 @@ export class Meta2d {
       }
     });
     this.render();
+  }
+
+  /**
+   * 注册（新增或更新）动态组件。定义保存在 data.dynamicComponents 中随图纸持久化，
+   * 已存在的同名图元会立即按新定义重建。
+   * @returns success 为 false 时 errors 给出校验 / 编译错误，定义不会被保存
+   */
+  registerDynamicComponent(def: DynamicComponentDef): {
+    success: boolean;
+    errors: string[];
+    warnings: string[];
+    def?: DynamicComponentDef;
+    pens?: string[];
+  } {
+    const { errors, warnings } = validateDynamicComponentDef(def);
+    if (errors.length) {
+      return { success: false, errors, warnings };
+    }
+    if (
+      !dynamicComponentNames.has(def.name) &&
+      (globalStore.path2dDraws[def.name] || globalStore.canvasDraws[def.name])
+    ) {
+      return {
+        success: false,
+        errors: [`组件名「${def.name}」与已有内置图元冲突，请换一个名字`],
+        warnings,
+      };
+    }
+    const components = (this.store.data.dynamicComponents ||= {});
+    const prev = components[def.name];
+    const now = Date.now();
+    const next: DynamicComponentDef = deepClone({
+      ...def,
+      title: def.title || def.name,
+      props: def.props || [],
+      events: def.events || [],
+      version: (prev?.version || 0) + 1,
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    });
+    // 先试编译，失败时不覆盖旧定义
+    const { error } = compileDynamicComponent(next, this);
+    if (error) {
+      return { success: false, errors: [error], warnings };
+    }
+    components[def.name] = next;
+    this.ensureDynamicDispatcher(def.name);
+    clearDynamicErrors(this.store, def.name);
+    const pens = refreshDynamicPens(this, def.name);
+    this.render(true);
+    this.store.emitter.emit('dynamicComponents', { type: 'register', name: def.name });
+    return { success: true, errors: [], warnings, def: next, pens: pens.map((pen) => pen.id) };
+  }
+
+  /**
+   * 删除动态组件定义。
+   * @param removePens 同时删除画布上该组件的所有图元
+   */
+  unregisterDynamicComponent(name: string, removePens = false) {
+    const components = this.store.data.dynamicComponents;
+    if (!components?.[name]) {
+      return false;
+    }
+    delete components[name];
+    clearDynamicErrors(this.store, name);
+    const pens = refreshDynamicPens(this, name);
+    if (removePens && pens.length) {
+      this.delete(pens, true);
+    }
+    this.render(true);
+    this.store.emitter.emit('dynamicComponents', { type: 'unregister', name });
+    return true;
+  }
+
+  getDynamicComponent(name: string): DynamicComponentDef | undefined {
+    return this.store.data.dynamicComponents?.[name];
+  }
+
+  getDynamicComponents(): DynamicComponentDef[] {
+    return Object.values(this.store.data.dynamicComponents || {});
+  }
+
+  /** 动态组件最近的编译 / 运行时错误 */
+  getDynamicComponentErrors(name?: string): DynamicComponentError[] {
+    return getDynamicErrors(this.store, name);
+  }
+
+  /** 按组件定义生成可直接 addPens 的图元数据（默认属性值 + 可绑定属性 realTimes） */
+  createDynamicComponentPen(name: string, overrides?: Record<string, any>): Pen | undefined {
+    const def = this.getDynamicComponent(name);
+    return def ? createDynamicPenData(def, overrides) : undefined;
+  }
+
+  /**
+   * 触发图元事件：执行图元上配置的同名事件（仅预览 / 锁定态），并广播 dynamicComponentEvent。
+   * 事件数据可在事件 JS 中通过 pen.calculative.eventData 读取。
+   */
+  triggerPenEvent(pen: Pen, eventName: string, data?: any) {
+    if (!pen) {
+      return;
+    }
+    (pen.calculative as any).eventData = data;
+    this.store.emitter.emit('dynamicComponentEvent', { pen, name: eventName, data });
+    if (this.store.data.locked && !pen.disabled) {
+      this.doEvent(pen, eventName as EventName);
+    }
+  }
+
+  /** 打开图纸时注册图纸内的动态组件分发器 */
+  private loadDynamicComponents() {
+    const components = this.store.data.dynamicComponents;
+    if (!components) {
+      return;
+    }
+    Object.keys(components).forEach((name) => {
+      if (
+        !dynamicComponentNames.has(name) &&
+        (globalStore.path2dDraws[name] || globalStore.canvasDraws[name])
+      ) {
+        console.warn(`[meta2d] 动态组件「${name}」与内置图元重名，已忽略`);
+        return;
+      }
+      this.ensureDynamicDispatcher(name);
+    });
+  }
+
+  private ensureDynamicDispatcher(name: string) {
+    if (dynamicComponentNames.has(name)) {
+      return;
+    }
+    dynamicComponentNames.add(name);
+    register({ [name]: dynamicComponentPath });
+    registerCanvasDraw({ [name]: dynamicComponentCanvasDraw });
   }
 
   loadLineAnimateDraws(){

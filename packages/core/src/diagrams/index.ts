@@ -115,3 +115,4 @@ export function commonAnchors() {
     parallelogram: parallelogramAnchors,
   };
 }
+export * from './dynamicComponent';

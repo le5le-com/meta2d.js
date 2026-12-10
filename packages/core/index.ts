@@ -9,3 +9,4 @@ export * from './src/event';
 export * from './src/store';
 export * from './src/theme';
 export * from './src/vector';
+export * from './src/diagrams/dynamicComponent';
