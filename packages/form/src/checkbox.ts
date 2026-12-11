@@ -14,17 +14,63 @@ interface ChoiceHit { key: unknown; disabled: boolean; x: number; y: number; wid
 
 type MeasureText = (text: string) => number;
 
+/** “全选”项使用的内部 key，不会写入选中值。 */
+const CHECK_ALL_KEY = '__checkAll__';
+
+/** 选项列表：开启 checkAll 时在最前面插入“全选”项。 */
+function choiceData(pen: ComponentPen): Array<Record<string, unknown>> {
+  const data = normalizeData({ ...pen, data: pen.data || pen.options });
+  return pen.checkAll && data.length
+    ? [{ key: CHECK_ALL_KEY, label: String(pen.checkAllText || '全选') }, ...data]
+    : data;
+}
+
+function itemKey(item: Record<string, unknown>, index: number) {
+  return item.key ?? item.value ?? index;
+}
+
+function selectedOf(pen: ComponentPen): unknown[] {
+  return Array.isArray(pen.selectedKeys) ? pen.selectedKeys : Array.isArray(pen.checked) ? pen.checked : [];
+}
+
+/** 达到 max 后，未选中的选项不可再选。 */
+function reachedMax(pen: ComponentPen, selected: unknown[]) {
+  const max = Number(pen.max);
+  return max > 0 && selected.length >= max;
+}
+
+/** 未禁用选项的 key。先按原始下标取 key 再过滤，与绘制时的 key 保持一致。 */
+function enabledKeys(pen: ComponentPen): unknown[] {
+  return normalizeData({ ...pen, data: pen.data || pen.options })
+    .map((item, index) => ({ key: itemKey(item, index), off: item.isForbidden || item.disabled }))
+    .filter((item) => !item.off)
+    .map((item) => item.key);
+}
+
+/** 全选状态：all 全部选中，part 部分选中（半选），none 未选。忽略禁用项。 */
+function checkAllState(pen: ComponentPen, selected: unknown[]): 'all' | 'part' | 'none' {
+  const keys = enabledKeys(pen);
+  const count = keys.filter((key) => selected.includes(key)).length;
+  return count && count === keys.length ? 'all' : count ? 'part' : 'none';
+}
+
 function getChoiceHits(pen: ComponentPen, measureText: MeasureText): ChoiceHit[] {
   const box = rect(pen);
-  const data = normalizeData({ ...pen, data: pen.data || pen.options });
+  const data = choiceData(pen);
   const vertical = pen.direction === 'vertical';
   const gap = Math.max(6, Number(pen.gap || 10));
   const fontSize = Math.max(10, Number(pen.fontSize) || 14);
   const hits: ChoiceHit[] = [];
   let cursor = vertical ? box.y : box.x;
+  const selected = selectedOf(pen);
+  const full = reachedMax(pen, selected);
   data.forEach((item, index) => {
     const key = item.key ?? item.value ?? index;
-    const disabled = Boolean(pen.disabled || item.isForbidden || item.disabled);
+    // 达到最多可选数后，未选中的选项置灰；设置了 max 时“全选”无意义，同样禁用
+    const disabled = Boolean(
+      pen.disabled || item.isForbidden || item.disabled ||
+      (key === CHECK_ALL_KEY ? Number(pen.max) > 0 : full && !selected.includes(key)),
+    );
     const label = String(item.text ?? item.label ?? key);
     const width = vertical
       ? box.width
@@ -53,16 +99,19 @@ function createTextMeasurer(pen: ComponentPen): MeasureText {
 }
 
 export function checkbox(ctx: CanvasRenderingContext2D, pen: ComponentPen) {
-  const data = normalizeData({ ...pen, data: pen.data || pen.options });
-  const selected = Array.isArray(pen.selectedKeys) ? pen.selectedKeys
-    : Array.isArray(pen.checked) ? pen.checked : [];
+  const data = choiceData(pen);
+  const selected = selectedOf(pen);
+  const allState = checkAllState(pen, selected);
   const button = pen.theme === 'button';
   const gap = Math.max(6, Number(pen.gap || 10));
   ctx.font = font(pen);
   const hits = getChoiceHits(pen, (text) => ctx.measureText(text).width);
   data.forEach((item, index) => {
     const { key, disabled, x, y, width, height } = hits[index];
-    const active = selected.includes(key);
+    const isCheckAll = key === CHECK_ALL_KEY;
+    const active = isCheckAll ? allState === 'all' : selected.includes(key);
+    // 半选：全选项在部分选中时显示横线
+    const indeterminate = isCheckAll && allState === 'part';
     if (button) {
       roundRect(ctx, x, y, width, height, Number(pen.borderRadius || 3));
       ctx.fillStyle = active ? String(pen.activeBackground || '#4583ff33') : String(pen.background || 'transparent');
@@ -78,11 +127,18 @@ export function checkbox(ctx: CanvasRenderingContext2D, pen: ComponentPen) {
       const sx = x + 2;
       const sy = y + (height - size) / 2;
       roundRect(ctx, sx, sy, size, size, 2);
-      ctx.fillStyle = active ? String(pen.activeBackground || '#4583ff') : 'transparent';
+      const filled = active || indeterminate;
+      ctx.fillStyle = filled ? String(pen.activeBackground || '#4583ff') : 'transparent';
       ctx.fill();
-      ctx.strokeStyle = active ? String(pen.activeBackground || '#4583ff') : String(pen.color || '#64748b');
+      ctx.strokeStyle = filled ? String(pen.activeBackground || '#4583ff') : String(pen.color || '#64748b');
       ctx.stroke();
-      if (active) {
+      if (indeterminate) {
+        ctx.beginPath();
+        ctx.moveTo(sx + size * 0.25, sy + size / 2);
+        ctx.lineTo(sx + size * 0.75, sy + size / 2);
+        ctx.strokeStyle = '#fff';
+        ctx.stroke();
+      } else if (active) {
         ctx.beginPath();
         ctx.moveTo(sx + size * 0.2, sy + size * 0.5);
         ctx.lineTo(sx + size * 0.42, sy + size * 0.75);
@@ -109,10 +165,17 @@ export function checkboxMouseDown(this: Meta2d, source: ComponentPen, event: unk
   const hits = getChoiceHits(pen, createTextMeasurer(pen));
   const hit = hits.find((item) => pointInRect(event as { x?: number; y?: number }, item));
   if (!hit || hit.disabled) return false;
-  const selected = Array.isArray(pen.selectedKeys) ? [...pen.selectedKeys]
-    : Array.isArray(pen.checked) ? [...pen.checked] : [];
-  const index = selected.indexOf(hit.key);
-  index >= 0 ? selected.splice(index, 1) : selected.push(hit.key);
+  let selected = [...selectedOf(pen)];
+  if (hit.key === CHECK_ALL_KEY) {
+    // 全选 / 取消全选只作用于未禁用项，禁用项保持原状态
+    const enabled = enabledKeys(pen);
+    selected = checkAllState(pen, selected) === 'all'
+      ? selected.filter((key) => !enabled.includes(key))
+      : [...new Set([...selected, ...enabled])];
+  } else {
+    const index = selected.indexOf(hit.key);
+    index >= 0 ? selected.splice(index, 1) : selected.push(hit.key);
+  }
   setPenValue(this, pen, { selectedKeys: selected, checked: selected, value: selected });
   return false;
 }
