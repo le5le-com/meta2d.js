@@ -1,5 +1,6 @@
 import type { Meta2d, Pen } from '@meta2d/core';
 import { deepClone } from '@meta2d/core/src/utils/object';
+import { t } from '@meta2d/core/src/locale';
 
 type ComponentPen = Pen & Record<string, unknown>;
 
@@ -21,7 +22,8 @@ const CHECK_ALL_KEY = '__checkAll__';
 function choiceData(pen: ComponentPen): Array<Record<string, unknown>> {
   const data = normalizeData({ ...pen, data: pen.data || pen.options });
   return pen.checkAll && data.length
-    ? [{ key: CHECK_ALL_KEY, label: String(pen.checkAllText || '全选') }, ...data]
+    // 默认“全选”文案按当前语言翻译；测量与绘制都取这里的 label，命中区域与显示一致
+    ? [{ key: CHECK_ALL_KEY, label: pen.checkAllText ? String(pen.checkAllText) : t('全选') }, ...data]
     : data;
 }
 
