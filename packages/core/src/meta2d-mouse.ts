@@ -892,6 +892,10 @@ export function handleClick(this: Meta2d, e: MouseEvent) {
   }
   e.preventDefault();
   const pen = this.penMap.get(this.hover.id);
+  // 加载中的图元（如按钮下发命令等待返回）屏蔽点击，防止重复触发
+  if (pen && (pen as Pen & { loading?: boolean }).loading && this.options.mode !== Mode.Edit) {
+    return;
+  }
   this.emitter.emit('click', { e, pen });
   if (this.options.mode !== Mode.Edit) {
     dispatchEvent.call(this, pen, EventType.Click);
