@@ -58,6 +58,13 @@ import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { fetchImage } from '../utility/image';
 import { probe } from '../../perf/probe';
 import { AnimationTextLayoutKeys } from '../../const/group';
+import {
+  applyDynamicWorkerMessage,
+  clearDynamicStates,
+  DynamicDrawEnv,
+  sweepDynamicStates,
+  testDynamicDraw,
+} from '../../dynamic/runtime';
 
 let options: Options = {};
 
@@ -197,6 +204,8 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Destory]: onDestory,
   [WorkerMessage.FontLoad]: onFontLoad,
   [WorkerMessage.PerfProbe]: onPerfProbe,
+  [WorkerMessage.DynamicComponent]: onDynamicComponent,
+  [WorkerMessage.DynamicComponentTest]: onDynamicComponentTest,
 };
 
 /** 上一条消息处理完的时刻，用于量消息之间的空档（见下） */
@@ -210,6 +219,8 @@ let lastExit = 0;
 let renderTag: number | string = '';
 
 function dispatchMessage(e: MessageEvent) {
+  // 任何消息都可能改变图元几何 / 视口：动态组件动画的重叠图元缓存失效
+  dcEpoch++;
   // 第六十六轮：攒着的 Patch（见 deferPatch）必须在任何别的消息碰画布之前画掉，保证先后次序不变；
   // Patch 自己在 onPatch 里决定合并还是先冲掉再画
   if (pendingPatch && e.data.action !== WorkerMessage.Patch) {
@@ -252,7 +263,9 @@ self.onmessage = (e: MessageEvent) => {
     action !== WorkerMessage.Init &&
     action !== WorkerMessage.Data &&
     action !== WorkerMessage.Destory &&
-    action !== WorkerMessage.FontLoad
+    action !== WorkerMessage.FontLoad &&
+    action !== WorkerMessage.DynamicComponent &&
+    action !== WorkerMessage.DynamicComponentTest
   ) {
     if (
       !dataGeneration &&
@@ -417,6 +430,9 @@ function onData(e: MessageEvent) {
   inViewPenIds = [];
 
   cancalAnimation();
+  // 换图纸：动态组件实例状态与动画全部重置（组件定义保留，由主线程按新图纸 reset）
+  clearDynamicStates(dcEnv);
+  dcStopAnimation();
 
   setVectors(e.data.data.vectors);
   if (e.data.data.pens) {
@@ -2835,6 +2851,169 @@ function animate() {
   }
 }
 
+/** 动画登记：penId → 到期时间（performance.now） */
+const dcFrames = new Map<string, number>();
+let dcTimer = 0;
+/** 几何 / 视口变化计数（每条消息 +1），用于失效重叠图元缓存 */
+let dcEpoch = 0;
+/** 动画图元 → 与之重叠的视口内图元（同一 dcEpoch 内复用，避免每帧全量扫描） */
+const dcOverlaps = new Map<string, { epoch: number; pens: Pen[] }>();
+let dcLastSweep = 0;
+
+const dcEnv: DynamicDrawEnv = {
+  thread: 'render',
+  scale: () => data?.scale || 1,
+  report: (error) => {
+    self.postMessage({ action: WorkerMessage.DynamicComponentError, error });
+  },
+  requestFrame: (penId: string, delay: number) => {
+    const due = performance.now() + delay;
+    const prev = dcFrames.get(penId);
+    if (prev === undefined || due < prev) {
+      dcFrames.set(penId, due);
+    }
+    if (!dcTimer && !destoryed) {
+      dcTimer = requestAnimationFrame(dcTick);
+    }
+  },
+};
+
+function dcStopAnimation() {
+  dcTimer && cancelAnimationFrame(dcTimer);
+  dcTimer = 0;
+  dcFrames.clear();
+  dcOverlaps.clear();
+}
+
+function onDynamicComponent(e: MessageEvent) {
+  const changed = applyDynamicWorkerMessage(e.data, penDraws, dcEnv);
+  if (!changed.size) {
+    return;
+  }
+  for (const id of [...dcFrames.keys()]) {
+    const pen = penMap.get(id);
+    (!pen || changed.has(pen.type)) && dcFrames.delete(id);
+  }
+  if (!ctx || contextPending || !inViewPenIds?.length) {
+    return;
+  }
+  // 视口内有该类型的图元才重画
+  if (inViewPenIds.some((id: string) => changed.has(penMap.get(id)?.type))) {
+    pendingPatch && flushPatches();
+    fullRepaintView();
+  }
+}
+
+function onDynamicComponentTest(e: MessageEvent) {
+  const { reqId, name, pens } = e.data;
+  let errors: any[];
+  try {
+    const list = pens?.length
+      ? pens
+      : [...penMap.values()].filter((pen) => pen.type === name).slice(0, 3);
+    errors = testDynamicDraw(name, list.length ? list : [{ type: name, width: 100, height: 100 }], 'render');
+  } catch (err) {
+    errors = [{ phase: 'test', message: err?.message || String(err) }];
+  }
+  self.postMessage({ action: WorkerMessage.DynamicComponentTest, reqId, errors });
+}
+
+function dcTick(now: number) {
+  dcTimer = 0;
+  if (destoryed || !ctx || contextPending) {
+    dcFrames.clear();
+    return;
+  }
+  const view = viewportWorld();
+  const due: Pen[] = [];
+  for (const [id, at] of dcFrames) {
+    const pen = penMap.get(id);
+    if (!pen || pen.visible === false) {
+      dcFrames.delete(id);
+      continue;
+    }
+    if (view) {
+      inkBox(pen);
+      if (ink2 < view.x0 || ink0 > view.x1 || ink3 < view.y0 || ink1 > view.y1) {
+        // 视口外：出队，进入视口被绘制时会重新登记
+        dcFrames.delete(id);
+        continue;
+      }
+    }
+    // 留 2ms 余量，避免与 rAF 节拍错位导致隔帧
+    if (at - 2 <= now) {
+      dcFrames.delete(id);
+      due.push(pen);
+    }
+  }
+
+  if (due.length) {
+    pendingPatch && flushPatches();
+    const rects: any[] = [];
+    const union = new Map<string, Pen>();
+    const misses: Pen[] = [];
+    for (const pen of due) {
+      // 按墨迹包围盒裁剪（含旋转、描边、阴影外溢）
+      inkBox(pen);
+      rects.push(alignedClipRect({ x: ink0, y: ink1, width: ink2 - ink0, height: ink3 - ink1 }));
+      const cached = dcOverlaps.get(pen.id);
+      if (cached && cached.epoch === dcEpoch) {
+        for (const p of cached.pens) {
+          union.set(p.id, p);
+        }
+      } else {
+        misses.push(pen);
+      }
+    }
+    if (misses.length) {
+      // 一趟扫描算出所有未命中缓存的动画图元的重叠图元
+      const boxes = misses.map((pen) => {
+        inkBox(pen);
+        return { pen, x0: ink0, y0: ink1, x1: ink2, y1: ink3, pens: [] as Pen[] };
+      });
+      for (const id of inViewPenIds) {
+        const p = penMap.get(id);
+        if (!p) {
+          continue;
+        }
+        inkBox(p);
+        for (const b of boxes) {
+          if (!(ink2 < b.x0 || ink0 > b.x1 || ink3 < b.y0 || ink1 > b.y1)) {
+            b.pens.push(p);
+          }
+        }
+      }
+      for (const b of boxes) {
+        b.pens.includes(b.pen) || b.pens.push(b.pen);
+        dcOverlaps.set(b.pen.id, { epoch: dcEpoch, pens: b.pens });
+        for (const p of b.pens) {
+          union.set(p.id, p);
+        }
+      }
+    }
+    const _t = probe.now();
+    drawMergedAnim(
+      [...union.values()].sort((a, b) => a.index - b.index),
+      rects,
+      'dc',
+    );
+    probe.time('dc:loop', _t);
+  }
+
+  // 定期清理已删除图元的组件状态与缓存
+  if (now - dcLastSweep > 5000) {
+    dcLastSweep = now;
+    sweepDynamicStates((id) => penMap.has(id), dcEnv);
+    for (const id of dcOverlaps.keys()) {
+      penMap.has(id) || dcOverlaps.delete(id);
+    }
+  }
+
+  if (dcFrames.size && !dcTimer) {
+    dcTimer = requestAnimationFrame(dcTick);
+  }
+}
+
 /**
  * 量出文字行与实际文字框（pen.textLines / pen.textBox），并把外溢情况记进 textOutsides，
  * 随下一次 renderPens 发给主线程 / calc（calc 靠它知道文字伸出图元多远，算脏区、找邻居都用）。
@@ -3420,6 +3599,7 @@ function onUpdateAnimateState(e: MessageEvent) {
 
 function onDestory(e: MessageEvent) {
   fontRedraw.dispose();
+  dcStopAnimation();
   ctx = null;
   penDraws = null;
   data = null;

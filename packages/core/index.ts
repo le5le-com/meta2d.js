@@ -9,3 +9,5 @@ export * from './src/diagrams/base/elements';
 export * from './src/perf/types';
 export { dispatchEvent } from './src/meta2d-event';
 export { t, type Meta2dTranslations } from './src/locale';
+export * from './src/dynamic/runtime';
+export { DynamicComponentManager, dynamicProperties, type DynamicRegisterResult } from './src/dynamic/manager';

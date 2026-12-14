@@ -3,6 +3,7 @@ import type { Datasource, Meta2dData } from '../../types';
 import type { Pen, VectorGeom } from '../../models';
 import { collaboratePageKeys, defaultCollaborateColors } from '../../const';
 import type { Meta2d } from '../../meta2d';
+import type { DynamicComponentDef } from '../../dynamic/runtime';
 import { getPathBBox, getPathBBoxCache } from './svg';
 
 type CollaboratePageKey = (typeof collaboratePageKeys)[number];
@@ -24,6 +25,10 @@ interface CollaborateDocumentDataPatch {
   };
   iconfonts?: {
     add?: string[];
+    remove?: string[];
+  };
+  dynamicComponents?: {
+    upsert?: DynamicComponentDef[];
     remove?: string[];
   };
 }
@@ -99,7 +104,7 @@ function isStringArray(value: unknown): value is string[] {
 }
 
 function isCollaborateDocumentDataPatch(value: unknown): value is CollaborateDocumentDataPatch {
-  if (!hasOnlyKeys(value, ['page', 'datasources', 'paths', 'vectors', 'iconfonts'])) return false;
+  if (!hasOnlyKeys(value, ['page', 'datasources', 'paths', 'vectors', 'iconfonts', 'dynamicComponents'])) return false;
 
   const page = value.page;
   if (page !== undefined) {
@@ -164,6 +169,19 @@ function isCollaborateDocumentDataPatch(value: unknown): value is CollaborateDoc
     if (!hasOnlyKeys(iconfonts, ['add', 'remove'])) return false;
     if (iconfonts.add !== undefined && !isStringArray(iconfonts.add)) return false;
     if (iconfonts.remove !== undefined && !isStringArray(iconfonts.remove)) return false;
+  }
+
+  const dynamicComponents = value.dynamicComponents;
+  if (dynamicComponents !== undefined) {
+    if (!hasOnlyKeys(dynamicComponents, ['upsert', 'remove'])) return false;
+    if (
+      dynamicComponents.upsert !== undefined &&
+      (!Array.isArray(dynamicComponents.upsert) ||
+        dynamicComponents.upsert.some((def) => !isRecord(def) || !isNonEmptyString(def.name) || typeof def.code !== 'string'))
+    ) {
+      return false;
+    }
+    if (dynamicComponents.remove !== undefined && !isStringArray(dynamicComponents.remove)) return false;
   }
 
   return true;
@@ -265,6 +283,13 @@ export function applyCollaboratePatch(this: Meta2d, value: unknown): boolean {
       if (this.options.mode) this.hoverWorker.postMessage({ action: WorkerMessage.AddPath, paths: pathResources });
     }
 
+    // 动态组件定义：先完整校验 + 编译，避免部分应用
+    const dynamicDefs = documentData?.dynamicComponents?.upsert || [];
+    for (const def of dynamicDefs) {
+      const { errors } = this.dynamicComponents.check(def);
+      if (errors.length) throw new Error(`动态组件 ${def.name} 无效：${errors.join('；')}`);
+    }
+
     const vectorDefs = documentData?.vectors?.upsert;
     if (vectorDefs && Object.keys(vectorDefs).length) {
       // 远端来的定义只在本地落地，不再回传
@@ -292,7 +317,11 @@ export function applyCollaboratePatch(this: Meta2d, value: unknown): boolean {
       if (this.data.datasources?.some((item) => item.id === id)) this.deleteDatasource(id, false);
     }
 
+    for (const def of dynamicDefs) this.dynamicComponents.register(def, { remote: true });
+
     this.patch(patch.add, patch.remove, patch.beforeUpdate, patch.update);
+
+    for (const name of documentData?.dynamicComponents?.remove || []) this.dynamicComponents.unregister(name, false);
 
     for (const url of documentData?.iconfonts?.remove || []) this.removeIconfont(url, false);
     if (documentData) this.emitter.emit('dataUpdate', documentData);

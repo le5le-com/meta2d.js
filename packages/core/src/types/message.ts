@@ -71,4 +71,10 @@ export enum WorkerMessage {
   /** 主线程 → render：清屏并全量重绘当前视口，不经过视口快路径。 */
   Render,
   Locale,
+  /** 主线程 → render / hover：注册 / 替换 / 注销动态组件（AI 自研组件）的 canvas 绘制函数（见 dynamic/runtime.ts） */
+  DynamicComponent,
+  /** render / hover → 主线程：动态组件运行时错误 */
+  DynamicComponentError,
+  /** 主线程 ⇄ render：动态组件试渲染（离屏执行 setup / update / draw 收集错误） */
+  DynamicComponentTest,
 }

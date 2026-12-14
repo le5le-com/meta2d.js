@@ -79,7 +79,17 @@ export const messageFns: { [key: number]: Function } = {
   [WorkerMessage.PatchRendered]: onPatchRendered,
   [WorkerMessage.DataChunkDone]: onDataChunkDone,
   [WorkerMessage.AnimRendered]: onAnimRendered,
+  [WorkerMessage.DynamicComponentError]: onDynamicComponentError,
+  [WorkerMessage.DynamicComponentTest]: onDynamicComponentTest,
 };
+
+function onDynamicComponentError(this: Meta2d, e: MessageEvent) {
+  this.dynamicComponents.onWorkerError(e.data.error);
+}
+
+function onDynamicComponentTest(this: Meta2d, e: MessageEvent) {
+  this.dynamicComponents.onTestResult(e.data.reqId, e.data.errors);
+}
 
 /** 性能探针回传的等待者，由 meta2d.getPerfReport() 注册 */
 export const perfWaiters = new Map<string, (report: any) => void>();

@@ -9,6 +9,8 @@ export const dropFns: {
   [key: string]: (pens: Pen[]) => any;
 } = {};
 
+export const registeredPenTypes = new Set<string>();
+
 // 以下为生命周期函数
 // ------------------------
 // 图元加载到画布时的初始化函数

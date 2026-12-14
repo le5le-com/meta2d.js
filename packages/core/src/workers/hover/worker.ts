@@ -47,6 +47,7 @@ import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { DragAnchorType } from './const';
 import { probe } from '../../perf/probe';
+import { applyDynamicWorkerMessage, DynamicDrawEnv } from '../../dynamic/runtime';
 
 let options: Options = {};
 
@@ -143,7 +144,19 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Collaborate]: onCollaborate,
   [WorkerMessage.PerfProbe]: onPerfProbe,
   [WorkerMessage.SwitchDrawingLineType]: onSwitchDrawingLineType,
+  [WorkerMessage.DynamicComponent]: onDynamicComponent,
 };
+
+/** 动态组件（AI 自研组件）：hover 只在拖拽预览等场景调用 draw，不驱动动画；错误由 render 线程上报 */
+const dcEnv: DynamicDrawEnv = {
+  thread: 'hover',
+  scale: () => data?.scale || 1,
+  report: () => {},
+};
+
+function onDynamicComponent(e: MessageEvent) {
+  applyDynamicWorkerMessage(e.data, penDraws, dcEnv);
+}
 
 self.onmessage = (e: MessageEvent) => {
   if (probe.on) {

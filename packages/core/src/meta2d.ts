@@ -64,6 +64,7 @@ import {
   destroyFns,
   dragoverFns,
   defaultAnchorFns,
+  registeredPenTypes,
   dropFns,
   getBoundary,
   mouseDownFns,
@@ -128,6 +129,8 @@ import { getLocalVars, getter, s8 } from './utils';
 import { resizeAnchor, updateConnectedLines } from './models/pen/service';
 
 import { penDefines } from './diagrams';
+import { DynamicComponentManager, DynamicRegisterResult } from './dynamic/manager';
+import type { DynamicComponentDef, DynamicComponentError } from './dynamic/runtime';
 import { elideDefaultAnchors } from './diagrams/base';
 import { baseElementDefines } from './diagrams/base/elements';
 import { initializeMeta2d } from './diagrams/initializer';
@@ -266,6 +269,8 @@ export class Meta2d extends HTMLElement {
   messageEventMap: Map<string, Array<{ penId: string; event: Event }>> = new Map();
   componentElementMap: Map<string, HTMLElement> = new Map();
   componentInstanceMap: Map<string, any> = new Map();
+  /** 动态组件（AI 自研组件）管理器，见 dynamic/manager.ts */
+  readonly dynamicComponents = new DynamicComponentManager(this);
   map?: ViewMap;
 
   renderWorker: Worker;
@@ -1005,6 +1010,7 @@ export class Meta2d extends HTMLElement {
   private registerDefault() {
     registerSvgDraws(this, penDefines);
     for (const item of penDefines) {
+      registeredPenTypes.add(item.type);
       if (item.defaultAnchorFn) {
         defaultAnchorFns[item.type] = item.defaultAnchorFn;
       }
@@ -1072,6 +1078,7 @@ export class Meta2d extends HTMLElement {
 
       registerSvgDraws(this, penDefines);
       for (const item of penDefines) {
+        registeredPenTypes.add(item.type);
         if (item.defaultAnchorFn) {
           defaultAnchorFns[item.type] = item.defaultAnchorFn;
         }
@@ -1155,9 +1162,62 @@ export class Meta2d extends HTMLElement {
     }
   }
 
+  registerDynamicComponent(def: DynamicComponentDef, broadcast = true): DynamicRegisterResult {
+    const result = this.dynamicComponents.register(def);
+    if (result.success && result.def && broadcast && this.collaborate) {
+      this.utilityWorker.postMessage({
+        action: WorkerMessage.Patch,
+        patch: { documentData: { dynamicComponents: { upsert: [result.def] } } },
+      });
+    }
+    return result;
+  }
+
+  unregisterDynamicComponent(name: string, removePens = false, broadcast = true) {
+    if (broadcast && this.collaborate && this.dynamicComponents.has(name)) {
+      this.utilityWorker.postMessage({
+        action: WorkerMessage.Patch,
+        patch: { documentData: { dynamicComponents: { remove: [name] } } },
+      });
+    }
+    return this.dynamicComponents.unregister(name, removePens);
+  }
+
+  getDynamicComponent(name: string): DynamicComponentDef | undefined {
+    return this.dynamicComponents.get(name);
+  }
+
+  getDynamicComponents(): DynamicComponentDef[] {
+    return this.dynamicComponents.list();
+  }
+
+  /** 动态组件最近的编译 / 运行时错误（含 render 线程上报的绘制错误） */
+  getDynamicComponentErrors(name?: string): DynamicComponentError[] {
+    return this.dynamicComponents.getErrors(name);
+  }
+
+  /** 按组件定义生成可直接 addPens 的图元数据（默认属性值 + 可绑定属性 properties） */
+  createDynamicComponentPen(name: string, overrides?: Record<string, any>): Pen | undefined {
+    return this.dynamicComponents.createPen(name, overrides);
+  }
+
+  /**
+   * 试渲染动态组件并返回错误（canvas 在 render 线程离屏执行，不受视口影响；dom 在脱离文档的容器中执行）。
+   * @param pens 试渲染使用的图元，缺省为已有实例（最多 3 个）或默认属性
+   */
+  testDynamicComponent(name: string, pens?: Pen[]) {
+    return this.dynamicComponents.test(name, pens);
+  }
+
+  /** 触发图元的组件事件（执行 type 为 eventName 的图元事件，仅运行态），事件 JS 中通过 pen.calculative.eventData 读取 data */
+  triggerPenEvent(pen: Pen, eventName: string, data?: any) {
+    this.dynamicComponents.emit(pen, eventName, data);
+  }
+
   // 注册HTML Element图元，仅用于不需要离屏canvas线程渲染的外部HTML元素
   registerElement(elemDefines: any[]) {
     for (const item of elemDefines) {
+      registeredPenTypes.add(item.type);
       if (item.defaultAnchorFn) {
         defaultAnchorFns[item.type] = item.defaultAnchorFn;
       }
@@ -1442,6 +1502,8 @@ export class Meta2d extends HTMLElement {
     // 旧图纸可能仍携带网格和标尺字段；运行配置现统一由 options 管理。
     delete pageData.grid;
     delete pageData.rule;
+    const dynamicComponents = pageData.dynamicComponents;
+    delete pageData.dynamicComponents;
     this.data = {
       x: 0,
       y: 0,
@@ -1460,6 +1522,7 @@ export class Meta2d extends HTMLElement {
     if (!this.data.scale) {
       this.data.scale = 1;
     }
+    this.dynamicComponents.load(dynamicComponents);
     const animatePens = dealData(this.data.pens, this.penMap);
     // 设置 GIF 初始播放状态：只根据 autoPlay 配置决定
     // pen.play 是运行时属性，不从图纸数据加载
@@ -2038,6 +2101,8 @@ export class Meta2d extends HTMLElement {
 
       data.pens.push(clonedPen);
     }
+    const dynamicComponents = this.dynamicComponents.export();
+    dynamicComponents && (data.dynamicComponents = dynamicComponents);
     data.version = version;
     return data;
   }
@@ -5003,8 +5068,9 @@ export class Meta2d extends HTMLElement {
       });
     }
 
-    // 发送普通动画控制到 calc Worker
+    // 同步普通动画播放状态并通知 calc Worker
     if (animatePenIds.length) {
+      this.renderWorker.postMessage({ action: WorkerMessage.UpdateAnimateState, penIds: animatePenIds, state });
       this.calcWorker.postMessage({
         action: animateAction,
         penIds: animatePenIds,
@@ -5170,6 +5236,7 @@ export class Meta2d extends HTMLElement {
     this.queueStopped = true;
     this.cancelProgressiveLoad();
     this.clearComponentElements();
+    this.dynamicComponents.dispose();
     themeManager.destroyStyle(this);
     this.initialized = false;
   }

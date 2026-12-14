@@ -153,6 +153,54 @@ meta2d.addPens([{ type: 'myTriangle', x: 100, y: 100, width: 80, height: 60 }]);
 - 纯 DOM 图元（不需要 Canvas 绘制）可以改用 `meta2d.registerElement(defs)`，只在主线程注册。它不支持 `mouseDown`、`mouseEnter`、`mouseLeave`、`input`、`wheel`。
 - 定义了 `beforeUpdate` / `afterUpdate` 的图元，每次 setValue 都会传完整的图元快照，高频更新时开销更大。
 
+## 动态组件（AI 自研组件）
+
+运行时以「JS 代码字符串」定义新图元（通常由 AI 生成），无需打包、无需 register(url)。定义随图纸保存在 `data.dynamicComponents`，`open` 时自动注册（运行期保存在 `meta2d.dynamicComponents` 管理器中，不在 `meta2d.data` 里，避免拖慢视口同步），`getData()` 导出时合并回去。
+
+```ts
+const res = meta2d.registerDynamicComponent({
+  name: 'aiRing',            // 即 pen.type
+  title: '环形仪表',
+  mode: 'canvas',            // canvas：渲染线程绘制；dom：主线程 DOM
+  code: `return {
+    update(c, changed) {},   // 属性变化（渲染线程，绘制前）
+    draw(ctx, c) {           // ctx 已平移到图元左上角并含画布缩放：按设计单位绘制
+      ctx.fillStyle = c.props.color;
+      ctx.fillRect(0, 0, c.width * c.props.value / 100, c.height);
+    },
+    onClick(c, e) { c.setProps({ value: 0 }); c.emit('reset'); }, // 主线程，仅运行态
+  };`,
+  props: [
+    { key: 'value', label: '值', type: 'number', default: 50 },
+    { key: 'color', label: '颜色', type: 'color', default: '#1DD1A1' },
+  ],
+  events: [{ name: 'reset', label: '重置' }],
+});
+await meta2d.addPens([meta2d.createDynamicComponentPen('aiRing', { x: 100, y: 100 })]);
+const errors = await meta2d.testDynamicComponent('aiRing'); // 渲染线程离屏试渲染
+```
+
+| API | 说明 |
+| --- | --- |
+| `registerDynamicComponent(def)` | 新增 / 更新，已有实例按新定义重建；校验、编译失败时不覆盖旧定义 |
+| `unregisterDynamicComponent(name, removePens?)` | 删除定义（可同时删除实例） |
+| `getDynamicComponent(name)` / `getDynamicComponents()` | 读取定义 |
+| `createDynamicComponentPen(name, overrides?)` | 生成图元数据（默认属性 + 可绑定 `properties`，dom 模式带 `category: 2`） |
+| `testDynamicComponent(name, pens?)` | 试渲染并返回错误（不受视口影响） |
+| `getDynamicComponentErrors(name?)` | 最近的编译 / 运行时错误（含渲染线程上报） |
+| `triggerPenEvent(pen, name, data?)` | 执行图元上 `type === name` 的事件（`change` / `input` 同时触发内置事件），事件 JS 用 `pen.calculative.eventData` 读取 data |
+
+事件：`dynamicComponents`（注册 / 注销）、`dynamicComponentError`、`dynamicComponentEvent`。
+
+多人协作：开启协作时，`registerDynamicComponent` / `unregisterDynamicComponent` 会把定义变更作为 `documentData.dynamicComponents`（`upsert` / `remove`）广播，远端先校验 + 编译全部定义再应用，与本地一致的定义不会重建实例。两个方法的最后一个参数 `broadcast` 传 `false` 可只在本地生效。注意：组件代码会在协作者的浏览器中执行，信任模型与 `initJs` 相同。
+
+性能设计：
+- canvas 组件不注册 beforeUpdate / afterUpdate，setValue 走差量补丁；setup / update / draw 与状态都在渲染线程
+- 动画由渲染线程自己的 rAF 驱动：`animate` 为持续帧率，`c.requestFrame()` 按需续帧；只合并重画到期且在视口内的图元区域，视口外或无动画时零开销
+- dom 组件按设计尺寸布局，用 CSS transform 跟随缩放，缩放不触发重排
+
+组件编写规范见 Meta2d-Agent 的 `meta2d-dynamic-component-v2` skill；`examples/dynamic` 为端到端验证页。
+
 ## SVG 导入
 
 ```ts

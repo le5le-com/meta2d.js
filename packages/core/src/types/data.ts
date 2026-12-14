@@ -1,3 +1,4 @@
+import type { DynamicComponentDef } from '../dynamic/runtime';
 import { Gradient, Pen, Point, Trigger, VectorGeom } from '../models';
 
 export interface Meta2dData {
@@ -30,6 +31,8 @@ export interface Meta2dData {
   lineIntersect?: boolean; // 是否启用连线相交弯曲
 
   initJs?: string;
+
+  dynamicComponents?: Record<string, DynamicComponentDef>;
 
   layoutBoxs?: Layout[];
   template?: string; //模版id
