@@ -9,6 +9,7 @@ import { globalStore } from './global';
 import { Rect } from '../rect';
 import { Event, Trigger } from '../event';
 import type { VectorGeom } from '@meta2d/drawir';
+import type { DynamicComponentDef } from '../diagrams/dynamicComponent';
 
 export interface Meta2dData {
   pens: Pen[];
@@ -46,6 +47,8 @@ export interface Meta2dData {
   lineAnimateDraws?: {
     [key: string]: string;
   };
+  /** 动态组件定义（name → 定义），随图纸保存，open 时自动注册 */
+  dynamicComponents?: Record<string, DynamicComponentDef>;
   lineWidth?: number;
   lineColor?: string; // 线条默认颜色
   color?: string; // 画笔默认 color 优先级高于 options.color
