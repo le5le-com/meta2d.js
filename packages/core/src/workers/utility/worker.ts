@@ -17,7 +17,7 @@ import {
 import { setMockData, stopMock } from './communications/mock';
 import { onFetchImage } from './image';
 import { renderRule, setRuleCtx } from './rule';
-import { onJoinRoom, onPatch } from './collaborate';
+import { onJoinRoom, onLeaveRoom, onPatch } from './collaborate';
 import { onIotVars } from './communications/iot';
 import { onSqlVars } from './communications/sql';
 
@@ -48,6 +48,7 @@ const workerFns: { [key: number]: Function } = {
   [WorkerMessage.Patch]: onPatch,
   [WorkerMessage.Destory]: onDestory,
   [WorkerMessage.JoinRoom]: onJoinRoom,
+  [WorkerMessage.LeaveRoom]: onLeaveRoom,
 };
 
 self.onmessage = (e: MessageEvent) => {

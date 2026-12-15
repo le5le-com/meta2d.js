@@ -58,6 +58,7 @@ export enum WorkerMessage {
   Destory,
   FontLoad,
   JoinRoom,
+  LeaveRoom, // 主线程 → utility：退出当前协作房间
   Collaborate,
   PerfProbe, // 主线程 → worker：索要性能探针数据
   PerfReport, // worker → 主线程：回传性能探针数据

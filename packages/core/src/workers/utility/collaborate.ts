@@ -580,6 +580,31 @@ export function onJoinRoom(e: MessageEvent) {
   connectRoom(e, generation);
 }
 
+// 主动退出当前房间：关闭连接且不触发重连，丢弃旧房间未确认的消息
+export function onLeaveRoom() {
+  // 递增代次，使旧连接上尚未触发的 onopen/onclose 及重连计时全部失效
+  connectionGeneration += 1;
+
+  if (reconnectTimer !== undefined) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+  }
+  if (resendTimer !== undefined) {
+    clearTimeout(resendTimer);
+    resendTimer = undefined;
+  }
+  messageQueue.clear();
+
+  if (client) {
+    const previousClient = client;
+    previousClient.onclose = null;
+    previousClient.onmessage = null;
+    client = undefined;
+    previousClient.close();
+  }
+  reconnects = 0;
+}
+
 function connectRoom(e: MessageEvent, generation: number) {
   const { url } = e.data;
   const socket = new WebSocket(url);

@@ -2002,6 +2002,14 @@ export class Meta2d extends HTMLElement {
     this.utilityWorker.postMessage({ action: WorkerMessage.JoinRoom, url, readonly });
   }
 
+  // 退出当前协作房间（切换页面等场景），不会自动重连
+  leaveRoom() {
+    this.collaborate = undefined;
+    this.collaboratePointers.clear();
+    this.hoverWorker?.postMessage({ action: WorkerMessage.Collaborate, clear: true });
+    this.utilityWorker.postMessage({ action: WorkerMessage.LeaveRoom });
+  }
+
   deleteDatasource(id: string, broadcast = true) {
     const datasource = this.data.datasources?.find((item) => item.id === id);
     this.data.datasources = (this.data.datasources || []).filter((d) => d.id !== id);
