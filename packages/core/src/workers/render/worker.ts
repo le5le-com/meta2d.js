@@ -52,7 +52,7 @@ import {
   translateRect,
 } from '../../models';
 import { Options } from '../../types';
-import { deepClone, pSBC } from '../../utils';
+import { deepClone, pSBC, setter } from '../../utils';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { fetchImage } from '../utility/image';
@@ -1904,7 +1904,14 @@ function applyPatchState(d: any) {
     if (!pen) {
       return;
     }
-    Object.assign(pen, item);
+    const { pathVals, ...rest } = item;
+    Object.assign(pen, rest);
+    // 路径型属性（如 data.0.value）按路径写入 render 自己的图元副本
+    if (pathVals) {
+      for (const key in pathVals) {
+        setter(pen, key, pathVals[key]);
+      }
+    }
 
     if (('lineSmooth' in item || item.anchors) && pen.calculative) {
       delete pen.calculative.lineSegments;

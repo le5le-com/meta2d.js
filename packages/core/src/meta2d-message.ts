@@ -942,6 +942,8 @@ function onPatch(this: Meta2d, e: MessageEvent) {
       for (const key in pathVals) {
         setter(pen, key, pathVals[key]);
       }
+      // 路径值需随 update 转发给 render worker，Canvas 绘制的图元（如 pie3D 的 data.0.value）才能刷新
+      item.pathVals = pathVals;
     }
     pen.patchFlag = undefined;
 
