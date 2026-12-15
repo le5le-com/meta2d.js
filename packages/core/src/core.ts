@@ -1377,7 +1377,7 @@ export class Meta2d {
     }
   }
 
-  dirtyData(active?:boolean, threshold: number){
+  dirtyData(active?: boolean, threshold?: number){
     //获取画布脏数据
     const pens = this.store.data.pens;
     const width = this.store.data.width || this.store.options.width;
