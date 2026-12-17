@@ -8,6 +8,26 @@ export interface ConnectLine {
   in?: boolean; // 默认方向：出
 }
 
+// 容器 flex 布局配置，语义参照 CSS flexbox 的子集
+export interface FlexLayout {
+  type: 'flex';
+  direction?: 'row' | 'column'; // 主轴方向，默认 row
+  justify?: 'start' | 'end' | 'center' | 'space-between' | 'space-around' | 'space-evenly'; // 主轴对齐，默认 start
+  align?: 'start' | 'end' | 'center' | 'stretch'; // 交叉轴对齐，默认 start
+  gap?: number; // 子图元间距（主轴方向）
+  padding?: number | [number, number, number, number]; // 内边距，数组顺序同 CSS：上 右 下 左
+  wrap?: boolean; // 是否换行，默认不换行
+  rowGap?: number; // 换行时行与行之间的间距，未设置时同 gap
+  alignContent?: 'start' | 'end' | 'center' | 'space-between' | 'space-around' | 'stretch'; // 多行在交叉轴上的分布，默认 start
+}
+
+// flex 容器中子图元自身的布局属性
+export interface FlexItem {
+  grow?: number; // 剩余空间分配比例，默认 0（不放大）
+  shrink?: number; // 空间不足时的收缩比例，默认 0（不收缩，保持图元固定尺寸）
+  alignSelf?: 'auto' | 'start' | 'end' | 'center' | 'stretch'; // 覆盖容器的 align，默认 auto
+}
+
 // SetValue 方法参数类型
 export type IValue = { id?: string; tag?: string; [key: string]: any };
 

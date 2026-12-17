@@ -6,6 +6,7 @@ import {
   getBlock,
   HandleType,
   IndexPlan,
+  isFlexContainer,
   planAfterBlock,
   planAppendToParent,
   patchClone,
@@ -13,6 +14,7 @@ import {
   Pen,
   PenCategory,
   reconnectLine,
+  relayoutFlexContainers,
   TextAlign,
   translatePen,
   translateRect,
@@ -882,6 +884,27 @@ export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: 
     activePens.push(patchClone(item, { textBox: item.textBox }));
   });
 
+  // flex 容器：拖入 / 容器内拖动后按落点调整顺序并重新布局；拖出时原容器（parent）重新排剩余子图元。
+  // 布局结果并入本次 beforeUpdate / update，撤销、协作与连线重算（下方按 update 收集）都能覆盖到。
+  const flexContainers = new Set<Pen>();
+  const flexMoved = new Set<string>();
+  for (const item of this.activePens) {
+    const flexParent = item.parentId ? this.penMap.get(item.parentId) : undefined;
+    if (isFlexContainer(flexParent)) {
+      flexContainers.add(flexParent);
+      flexMoved.add(item.id);
+    }
+  }
+  parent && flexContainers.add(parent);
+  const flexRelaid = relayoutFlexContainers(
+    this.penMap,
+    flexContainers,
+    beforeUpdate,
+    update,
+    PatchFlag.Active | PatchFlag.Rect | PatchFlag.Index,
+    flexMoved,
+  );
+
   // 整条连线发生平移时，两端不再位于原图元锚点上，必须立即断开双向连接。
   // 此时 beforeUpdate 已保存移动前的连线快照，节点快照和断连结果继续并入同一次操作，保证撤销与协作一致。
   // 但如果连线的两端节点也同时被选中一起移动，则应保持连接关系。
@@ -1028,11 +1051,12 @@ export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: 
   logAction && this.pushAction({ beforeUpdate, update, beforeBoundary, boundary, activeIds });
 
   // 通知calc计算包围盒和局部重绘pens
+  // 经过 flex 布局后选中图元不一定落在平移后的控制框里，不传 activeBoundary，让 calc 按最新位置重算
   this.calcWorker.postMessage({
     action: WorkerMessage.Active,
     calcBoundary: true,
     pens: activePens,
-    activeBoundary: this.activeBoundary,
+    activeBoundary: flexRelaid ? undefined : this.activeBoundary,
   });
 
   if (this.options.mode && this.collaborate) {

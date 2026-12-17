@@ -59,6 +59,8 @@ let data: any = { x: 0, y: 0, scale: 1 };
 let pathBBoxs = {}; // {pathId: Rect}
 
 let dockRect: Rect;
+// 拖动经过 flex 容器时的插入位置指示线
+let insertLine: { x1: number; y1: number; x2: number; y2: number };
 
 let hover: Pen;
 let hoverBoundary: Rect;
@@ -405,6 +407,10 @@ function onSelectPens(e: MessageEvent) {
 
 function onDragPens(e: MessageEvent) {
   snap = e.data.snap;
+  // 只有拖动帧（主线程 dragPens）带这个字段；其他 DragPens 消息不影响当前指示线
+  if ('insertLine' in e.data) {
+    insertLine = e.data.insertLine;
+  }
   const textAutoSizes = [];
   const elementPens = [];
   if (!e.data.finish) {
@@ -497,6 +503,7 @@ function onDragPens(e: MessageEvent) {
 
   if (e.data.finish) {
     dockRect = undefined;
+    insertLine = undefined;
     activeBoundary = undefined;
 
     hover = undefined;
@@ -1411,6 +1418,9 @@ function render() {
 
     // 绘画拖拽到pen的container区域
     dockRect && renderDockRect();
+
+    // 绘画 flex 容器的插入位置指示线
+    insertLine && draggingPens && renderInsertLine();
   }
 
   !draggingPens && activeLine && renderActiveLine();
@@ -1977,6 +1987,18 @@ function renderDockRect() {
   ctx.fillStyle = options.dockColor;
   ctx.beginPath();
   ctx.fillRect(dockRect.x, dockRect.y, dockRect.width, dockRect.height);
+  ctx.restore();
+}
+
+function renderInsertLine() {
+  ctx.save();
+  ctx.strokeStyle = options.activeColor;
+  ctx.lineWidth = 2 / data.scale;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(insertLine.x1, insertLine.y1);
+  ctx.lineTo(insertLine.x2, insertLine.y2);
+  ctx.stroke();
   ctx.restore();
 }
 

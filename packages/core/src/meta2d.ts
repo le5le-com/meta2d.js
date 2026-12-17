@@ -84,6 +84,8 @@ import {
   planNormalizeLayers,
   planToFrontOrBack,
   planAppendToParent,
+  isFlexContainer,
+  relayoutFlexContainers,
   Rect,
   toPngFns,
   wheelFns,
@@ -224,6 +226,9 @@ function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
 function canPartialPatch(pen: Pen) {
   return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
 }
+
+// setValue 修改这些属性时，需要对所在 flex 容器（或自身作为 flex 容器）重新布局
+const FlexRelayoutKeys: string[] = ['x', 'y', 'width', 'height', 'visible', 'layout', 'container', 'ratio', 'flex'];
 
 const WindowResizeLayoutStyles = ['flex', 'width', 'height', 'box-sizing'] as const;
 const WindowResizeDisplayStyles = ['visibility', 'pointer-events'] as const;
@@ -2436,12 +2441,24 @@ export class Meta2d extends HTMLElement {
       // 已建好的 Set 跟着加；还没建的，第一次查询时会从数组建出来，不用管
       this._inViewPenIdSet?.add(pen.id);
     });
+
+    // 加入 flex 容器（编辑操作）：按落点插入顺序并重新布局。新增图元直接改 penMap 中的同一对象，随 add 下发最终位置
+    let layoutUpdate: Pen[] = [];
+    if (mode && isFlexContainer(parent)) {
+      const added = new Set(pens.map((pen) => pen.id));
+      const moved = new Set(pens.filter((pen) => pen.parentId === parent.id).map((pen) => pen.id));
+      relayoutFlexContainers(this.penMap, [parent], beforeUpdate, layoutUpdate, PatchFlag.Rect, moved);
+      // 新增图元不需要 before/update；容器自身的 update 下面统一生成
+      beforeUpdate = beforeUpdate.filter((pen) => !added.has(pen.id));
+      layoutUpdate = layoutUpdate.filter((pen) => !added.has(pen.id) && pen.id !== parent.id);
+    }
+
     if (mode) {
       // 防止patch时重绘了错误的旧数据
       this.activePens = [];
 
       if (parent) {
-        update = [patchClone(parent, { children: parent.children })];
+        update = [patchClone(parent, { children: parent.children }), ...layoutUpdate];
       }
 
       this.pushAction({
@@ -2620,8 +2637,16 @@ export class Meta2d extends HTMLElement {
       }
     }
 
+    // 删除 flex 容器的子图元（编辑操作）：剩余子图元重新布局。快照并入同一次删除，撤销一并还原
+    const layoutBefore: Pen[] = [];
+    const layoutUpdate: Pen[] = [];
+    if (mode) {
+      relayoutFlexContainers(this.penMap, changedPens.values(), layoutBefore, layoutUpdate, PatchFlag.Rect);
+      layoutBefore.forEach((pen) => !beforeUpdateMap.has(pen.id) && beforeUpdateMap.set(pen.id, pen));
+    }
+
     const beforeUpdate = beforeUpdateMap.size ? Array.from(beforeUpdateMap.values()) : undefined;
-    const update = changedPens.size
+    let update = changedPens.size
       ? Array.from(changedPens.values()).map((pen) =>
           patchClone(pen, {
             children: pen.children ? [...pen.children] : undefined,
@@ -2629,6 +2654,18 @@ export class Meta2d extends HTMLElement {
           }),
         )
       : undefined;
+    if (layoutUpdate.length) {
+      update = update || [];
+      for (const pen of layoutUpdate) {
+        // changedPens 的快照生成于布局之后，坐标已是最新，只需补上几何变更标记
+        const existing = update.find((item) => item.id === pen.id);
+        if (existing) {
+          existing.patchFlag = (existing.patchFlag || 0) | PatchFlag.Rect;
+        } else {
+          update.push(pen);
+        }
+      }
+    }
 
     if (mode) {
       this.pushAction({
@@ -3042,7 +3079,23 @@ export class Meta2d extends HTMLElement {
 
     const beforeUpdate: Pen[] = [];
     const update: Pen[] = [];
-    this.valsToPens(patchVals, beforeUpdate, update);
+    // 只有编辑操作（options.mode）才执行 flex 布局；运行态的 setValue 保持原有行为
+    const flexLayout = !!options.mode;
+    this.valsToPens(patchVals, beforeUpdate, update, undefined, flexLayout);
+
+    if (flexLayout) {
+      // 修改了 flex 容器自身，或其子图元的几何 / 可见性 / 布局配置 ⇒ 重新布局该容器
+      const containers: Pen[] = [];
+      for (const item of update) {
+        const pen = this.penMap.get(item.id);
+        if (!pen?.__val || !FlexRelayoutKeys.some((key) => key in pen.__val)) {
+          continue;
+        }
+        containers.push(pen);
+        pen.parentId && containers.push(this.penMap.get(pen.parentId));
+      }
+      relayoutFlexContainers(this.penMap, containers, beforeUpdate, update, PatchFlag.Rect);
+    }
 
     if (!beforeUpdate.length) {
       return;
@@ -3202,6 +3255,7 @@ export class Meta2d extends HTMLElement {
     beforePens: Pen[],
     updatePens: Pen[],
     partial?: { beforeUpdate: Pen[]; update: Pen[] },
+    flexLayout?: boolean, // 为 true 时 flex 容器的几何变化不按比例传播给子图元（由调用方重新布局）
   ) {
     let oldPenMap: Map<Pen, IValue> = new Map();
     const preventEventByPen = new Map<Pen, boolean>();
@@ -3297,6 +3351,10 @@ export class Meta2d extends HTMLElement {
     // 先把组合几何和样式变化展开成子图元的值，再统一生成补丁，保证即时、队列和撤销路径一致。
     // 按父到子的顺序传播；同一批显式指定的子图元属性优先，避免重复缩放或覆盖独立配置。
     const rectKeys = ['x', 'y', 'width', 'height'] as const;
+    // 容器（带 container）自身会绘制，样式只属于它自己，不下发给子图元；
+    // 仅 visible 继续下发，避免隐藏容器后子图元悬空显示。组合（不绘制）保持全部下发
+    const isPropagatedStyle = (pen: Pen, key: string) =>
+      GroupStylePropSet.has(key) && (!pen.container || key === 'visible');
     const groupUpdates = Array.from(oldPenMap.keys()).filter(
       (pen) => {
         const value = oldPenMap.get(pen);
@@ -3304,7 +3362,7 @@ export class Meta2d extends HTMLElement {
           pen.children?.length &&
           value &&
           ([...rectKeys, 'rotate'].some((key) => value[key] !== undefined) ||
-            Object.keys(value).some((key) => GroupStylePropSet.has(key) && value[key] !== undefined))
+            Object.keys(value).some((key) => isPropagatedStyle(pen, key) && value[key] !== undefined))
         );
       },
     );
@@ -3315,8 +3373,9 @@ export class Meta2d extends HTMLElement {
         continue;
       }
       const hasGeometryUpdate =
-        !!angle || rectKeys.some((key) => val[key] !== undefined && val[key] !== pen[key]);
-      const styleKeys = Object.keys(val).filter((key) => GroupStylePropSet.has(key) && val[key] !== undefined);
+        !(flexLayout && isFlexContainer(pen)) &&
+        (!!angle || rectKeys.some((key) => val[key] !== undefined && val[key] !== pen[key]));
+      const styleKeys = Object.keys(val).filter((key) => isPropagatedStyle(pen, key) && val[key] !== undefined);
       if (!hasGeometryUpdate && !styleKeys.length) continue;
 
       const newRect: Rect = {

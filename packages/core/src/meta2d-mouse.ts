@@ -12,8 +12,10 @@ import {
   EventType,
   getAllChildren,
   getAllPens,
+  getFlexInsertLine,
   inputFns,
   InputMode,
+  isFlexContainer,
   isTinyPen,
   makePensId,
   mouseDownFns,
@@ -26,6 +28,7 @@ import {
   PenCategory,
   Point,
   pointInRect,
+  relayoutFlexContainers,
   resizePen,
   resizeRect,
   rotatePoint,
@@ -1874,6 +1877,7 @@ export function dragPens(
     lines,
     texts,
     lineNodes: Array.from(lineNodeMap.values()),
+    insertLine: getDragInsertLine.call(this, x, y),
   });
   if (lines?.length) {
     this.calcWorker.postMessage({
@@ -1887,6 +1891,26 @@ export function dragPens(
   this.calcWorker.postMessage({ action: WorkerMessage.DragOver, pens: this.draggingPens, x, y });
 
   loadDragImages.call(this, this.draggingPens);
+}
+
+/**
+ * 拖动经过 flex 容器时的插入位置指示线（与松手后 translatePens 的排序判定一致）。
+ * dropPen 由 calc 的 DragOver 回传，可能滞后一帧；只有松手后确实会落进该容器的图元
+ * （无父图元，或本来就在该容器内）才显示，否则松手后并不会插入，指示会误导。
+ */
+function getDragInsertLine(this: Meta2d, dx: number, dy: number) {
+  const dock = this.dropPen && this.penMap.get(this.dropPen.id);
+  const boundary = this.activeBoundary;
+  if (!isFlexContainer(dock) || !boundary) {
+    return;
+  }
+  if (!this.activePens.every((pen) => !pen.parentId || pen.parentId === dock.id)) {
+    return;
+  }
+  return getFlexInsertLine(this.penMap, dock, new Set(this.activePens.map((pen) => pen.id)), {
+    x: boundary.x + boundary.width / 2 + dx,
+    y: boundary.y + boundary.height / 2 + dy,
+  });
 }
 
 /** snapToPen 要读选中框的 pivot；选中框本身不一定带（没旋转过的就没有），拖动前补一个中心点 */
@@ -2130,7 +2154,21 @@ export function resizePens(this: Meta2d, logAction?: boolean) {
     );
   }
 
+  // flex 布局：被缩放的 flex 容器（含后代中的）每帧重新排子图元；
+  // 选中图元自身位于 flex 容器内时，只在松手时重新布局，避免拖动过程中图元跳离控制框
+  const flexContainers: Pen[] = update.map((pen) => this.penMap.get(pen.id)).filter(isFlexContainer);
+  if (logAction) {
+    this.activePens.forEach((pen) => pen.parentId && flexContainers.push(this.penMap.get(pen.parentId)));
+  }
+  relayoutFlexContainers(this.penMap, flexContainers, beforeUpdate, update, PatchFlag.Active | PatchFlag.Rect);
+
   updateTransformedConnectedLines.call(this, beforeUpdate, update);
+
+  if (logAction && this.lastBeforeUpdate && this.lastBeforeUpdate !== beforeUpdate) {
+    // 撤销用的是首帧快照；松手时才移动的兄弟图元及其连线不在其中，补进去（此刻它们仍是操作前的状态）
+    const recorded = new Set(this.lastBeforeUpdate.map((pen) => pen.id));
+    beforeUpdate.forEach((pen) => !recorded.has(pen.id) && this.lastBeforeUpdate.push(pen));
+  }
 
   this.patch(undefined, undefined, beforeUpdate, update);
   this.updateController();
@@ -2252,11 +2290,13 @@ export function reiszePensDone(this: Meta2d, e: { x: number; y: number }) {
     }
     activePens.push(patchClone(item, { textBox: item.textBox }));
   });
+  // 选中图元在 flex 容器内时松手会重新布局，图元可能已离开控制框，不传 activeBoundary 让 calc 按最新位置重算
+  const inFlex = this.activePens.some((pen) => pen.parentId && isFlexContainer(this.penMap.get(pen.parentId)));
   this.calcWorker.postMessage({
     action: WorkerMessage.Active,
     calcBoundary: true,
     pens: activePens,
-    activeBoundary: this.activeBoundary,
+    activeBoundary: inFlex ? undefined : this.activeBoundary,
   });
 
   this.lastBeforeUpdate = undefined;
@@ -2266,8 +2306,9 @@ function hasDisableSizePen(pens: Pen[] = []) {
   return pens.some((pen) => pen.disableSize);
 }
 
+// flex 容器一期不支持旋转：布局按未旋转矩形计算，旋转后子图元会被拉回水平排布
 function hasDisableRotatePen(pens: Pen[] = []) {
-  return pens.some((pen) => pen.disableRotate);
+  return pens.some((pen) => pen.disableRotate || isFlexContainer(pen));
 }
 
 export function scaleCanvas(this: Meta2d, scale: number, mouse: Point) {

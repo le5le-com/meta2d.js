@@ -1,5 +1,5 @@
 import { PlayState } from '../../types';
-import { ConnectLine, Gradient, Property, Trigger, Event, Background, ProgressColor, TargetType, IValue } from './types';
+import { ConnectLine, Gradient, Property, Trigger, Event, Background, ProgressColor, TargetType, IValue, FlexLayout, FlexItem } from './types';
 import {
   Align,
   BackgroundType,
@@ -199,6 +199,8 @@ export interface Pen extends Rect {
   progressColors?: ProgressColor[];
 
   container?: Rect; // 拖拽其他图元到当前区域，变成子图元。x,y,width,height组成，值为0-1的小数形式百分比
+  layout?: FlexLayout; // 容器布局。需同时设置 container 才生效，子图元按 children 顺序自动排布
+  flex?: FlexItem; // 作为 flex 容器子图元时的布局属性（grow / shrink / alignSelf）
   children?: string[];
   showChild?: number; // 第几个子元素展示 undefined 即展示全部
 

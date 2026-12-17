@@ -876,6 +876,11 @@ export function flipPen(
   });
 }
 
+/** 是否为启用了 flex 布局的容器图元 */
+export function isFlexContainer(pen?: Pen): boolean {
+  return !!pen && !!pen.container && pen.layout?.type === 'flex' && pen.category !== PenCategory.Line;
+}
+
 export function resizePen(
   penMap: Map<string, Pen>,
   activeBoundary: Rect,
@@ -961,7 +966,8 @@ export function resizePen(
 
   update?.push(patchClone(pen, { container: pen.container, patchFlag }));
 
-  if (pen.children) {
+  // flex 容器的子图元保持自身尺寸，位置由调用方重新布局决定，这里不做等比缩放
+  if (pen.children && !isFlexContainer(pen)) {
     for (const id of pen.children) {
       const child = penMap.get(id);
       if (child) {
