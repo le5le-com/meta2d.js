@@ -637,7 +637,7 @@ export class Meta2d {
         }
         const extend = e.extend || {};
         Object.keys(extend).forEach((key)=>{
-          if(!['x','y','width','height','relative','pen'].includes(key)){
+          if(!['x','y','width','height','relative','pen','modal','draggable'].includes(key)){
             if(url.indexOf('?')!==-1){
               url+=`&${key}=${extend[key]}`
             }else{
@@ -649,7 +649,7 @@ export class Meta2d {
         if(Object.keys(data).length){
           data = null;
         }
-        this.canvas.dialog.show(e.value as any, url, e.extend ? { ...extend, pen } : undefined, data);
+        this.canvas.showDialog(e.value as any, url, e.extend ? { ...extend, pen } : undefined, data);
       }
     };
     this.events[EventAction.SendData] = (pen: Pen, e: Event) => {
