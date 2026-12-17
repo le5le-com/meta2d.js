@@ -133,6 +133,10 @@ export function patchClone(pen: Pen, props?: any) {
   if (pen.textAutoSize) {
     item.textAutoSize = true;
   }
+  // flex 原始尺寸记录随快照走，撤销 / 协作端重新布局时才能还原尺寸（记录可自校验，过期也不会误用）
+  if (pen.flexBasis) {
+    item.flexBasis = { ...pen.flexBasis };
+  }
   if (pen.fromArrowSize) {
     item.fromArrowSize = pen.fromArrowSize;
   }

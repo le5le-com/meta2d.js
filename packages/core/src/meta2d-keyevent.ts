@@ -814,7 +814,11 @@ function addPenByKey(this: Meta2d, e: KeyboardEvent) {
   this.addPens(add, Mode.Edit);
 }
 
-export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: boolean) {
+/**
+ * @param fromDrag 是否来自鼠标拖拽松手。方向键微调、对齐画布等也会调用这里，
+ *   它们不应把子图元移出 flex 容器（否则按一下方向键图元就脱离了容器）
+ */
+export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: boolean, fromDrag?: boolean) {
   if (this.activePens.every((pen) => pen.locked)) {
     return;
   }
@@ -854,7 +858,8 @@ export function translatePens(this: Meta2d, dx: number, dy: number, logAction?: 
   } else if (this.activePens.length === 1 && this.activePens[0].parentId) {
     parent = this.penMap.get(this.activePens[0].parentId);
 
-    if (parent.container && parent.category !== PenCategory.Line) {
+    // flex 容器的子图元只在鼠标拖出时才移出；其他平移保持在容器内，由下方重新布局复位
+    if (parent.container && parent.category !== PenCategory.Line && (fromDrag || !isFlexContainer(parent))) {
       // 移出容器
       beforeUpdate.push(patchClone(parent, { children: parent.children && [...parent.children], patchFlag: PatchFlag.Rect }));
 

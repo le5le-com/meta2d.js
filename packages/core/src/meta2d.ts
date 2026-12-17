@@ -51,6 +51,7 @@ import {
   handleClick,
   InteractionStateMachine,
   HoverTypeHandler,
+  updateTransformedConnectedLines,
 } from './meta2d-mouse';
 import { snapToPen } from './meta2d-service';
 import {
@@ -2459,6 +2460,8 @@ export class Meta2d extends HTMLElement {
 
       if (parent) {
         update = [patchClone(parent, { children: parent.children }), ...layoutUpdate];
+        // 被布局挤动的兄弟图元上的连线也要重算
+        layoutUpdate.length && updateTransformedConnectedLines.call(this, beforeUpdate, update);
       }
 
       this.pushAction({
@@ -2665,6 +2668,8 @@ export class Meta2d extends HTMLElement {
           update.push(pen);
         }
       }
+      // 被布局挤动的兄弟图元上的连线也要重算（beforeUpdate 此时必有容器快照，不为空）
+      updateTransformedConnectedLines.call(this, beforeUpdate, update);
     }
 
     if (mode) {
@@ -3081,6 +3086,15 @@ export class Meta2d extends HTMLElement {
     const update: Pen[] = [];
     // 只有编辑操作（options.mode）才执行 flex 布局；运行态的 setValue 保持原有行为
     const flexLayout = !!options.mode;
+    if (flexLayout) {
+      // flex 容器不支持旋转（与鼠标旋转的限制一致）：布局按未旋转矩形计算，旋转会让子图元错位。
+      // patchVals 是浅拷贝，直接删除不影响调用方传入的对象
+      for (const val of patchVals as IValue[]) {
+        if (val.rotate !== undefined && val.id && isFlexContainer(this.penMap.get(val.id))) {
+          delete val.rotate;
+        }
+      }
+    }
     this.valsToPens(patchVals, beforeUpdate, update, undefined, flexLayout);
 
     if (flexLayout) {
@@ -3094,7 +3108,10 @@ export class Meta2d extends HTMLElement {
         containers.push(pen);
         pen.parentId && containers.push(this.penMap.get(pen.parentId));
       }
-      relayoutFlexContainers(this.penMap, containers, beforeUpdate, update, PatchFlag.Rect);
+      // 被布局挤动的兄弟图元上的连线也要重算，并入同一次撤销
+      if (relayoutFlexContainers(this.penMap, containers, beforeUpdate, update, PatchFlag.Rect)) {
+        updateTransformedConnectedLines.call(this, beforeUpdate, update);
+      }
     }
 
     if (!beforeUpdate.length) {
@@ -3670,6 +3687,11 @@ export class Meta2d extends HTMLElement {
     };
   }
 
+  /** flex 容器的子图元：位置由布局决定，对齐 / 分布工具应跳过 */
+  private isFlexChild(pen: Pen) {
+    return !!pen.parentId && isFlexContainer(this.penMap.get(pen.parentId));
+  }
+
   alignPensToPage(alignType: AlignType, whole: boolean = true) {
     if (!this.activePens.length) {
       return;
@@ -3688,6 +3710,10 @@ export class Meta2d extends HTMLElement {
       const noAlignPens: Pen[] = [];
 
       for (const pen of this.activePens) {
+        if (this.isFlexChild(pen)) {
+          noAlignPens.push(patchClone(pen, { container: pen.container, textBox: pen.textBox }));
+          continue;
+        }
         const penBoundary = getBoundary([pen], this.textBoxs);
         const penRect = penBoundary.box || penBoundary;
         let offsetX = 0;
@@ -3793,6 +3819,10 @@ export class Meta2d extends HTMLElement {
     }
     const noAlignPens: Pen[] = []; // 不需要对齐的图元
     for (const pen of this.activePens) {
+      if (this.isFlexChild(pen)) {
+        noAlignPens.push(patchClone(pen, { container: pen.container, textBox: pen.textBox }));
+        continue;
+      }
       const penBoundary = getBoundary([pen], this.textBoxs);
       const penRect = penBoundary.box || penBoundary;
       let offsetX = 0;
@@ -3859,7 +3889,12 @@ export class Meta2d extends HTMLElement {
     const referenceRect: Rect = this.activeBoundary.box || this.activeBoundary;
     const penInfos: Array<{ pen: Pen; position: number; size: number }> = [];
     let totalSize = 0;
-    for (const pen of this.activePens) {
+    // flex 子图元不参与分布：位置由布局决定，也不计入间距计算
+    const distributable = this.activePens.filter((pen) => !this.isFlexChild(pen));
+    if (distributable.length < 2) {
+      return;
+    }
+    for (const pen of distributable) {
       const penBoundary = getBoundary([pen], this.textBoxs);
       const penRect = penBoundary.box || penBoundary;
 

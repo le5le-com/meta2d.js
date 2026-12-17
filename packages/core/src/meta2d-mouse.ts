@@ -2011,7 +2011,7 @@ export function dragPensDone(
     return;
   }
 
-  translatePens.call(this, dx, dy, true);
+  translatePens.call(this, dx, dy, true, true);
 
   if (this.dropPen) {
     this.calcWorker.postMessage({
@@ -2213,7 +2213,7 @@ export function resizePens(this: Meta2d, logAction?: boolean) {
  * 节点变换会改变其锚点的实际画布坐标，连线端点必须在节点变换完成后重新计算。
  * 连线文字也依赖路径位置，因此需要和连线一起生成 before/update 快照，保证撤销和协作状态完整。
  */
-function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], update: Pen[]) {
+export function updateTransformedConnectedLines(this: Meta2d, beforeUpdate: Pen[], update: Pen[]) {
   const beforeUpdateMap = new Map(beforeUpdate.map((pen) => [pen.id, pen]));
   const updateMap = new Map(update.map((pen) => [pen.id, pen]));
   const connectedLineIds = new Set<string>();

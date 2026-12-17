@@ -160,9 +160,8 @@ export function calcFlexLayout(container: Pen, items: Pen[]): Map<string, Box> {
       }
     }
 
-    // 行高取行内最大交叉尺寸。拉伸图元的当前尺寸可能是上次拉伸的结果，不参与计算（整行都拉伸时才用）
-    const fixed = line.filter((p) => getAlign(layout, p) !== 'stretch' || p.ratio);
-    const cross = Math.max(...(fixed.length ? fixed : line).map(crossOf));
+    // 行高取行内最大交叉尺寸（传入的是原始尺寸，拉伸过的图元不会把行高撑住）
+    const cross = Math.max(...line.map(crossOf));
     return { line, sizes, free, cross };
   });
 
@@ -326,6 +325,36 @@ export function getFlexInsertLine(
     : { x1: ref.x, y1: edge, x2: ref.x + ref.width, y2: edge };
 }
 
+/** calcFlexLayout 需要的字段（尺寸另行替换为原始尺寸） */
+function pickLayoutFields(item: Pen): Pen {
+  return { id: item.id, ratio: item.ratio, flex: item.flex } as Pen;
+}
+
+/**
+ * 图元参与布局的原始尺寸（相当于 CSS 的 flex-basis），按轴分别判断：
+ * 当前尺寸仍等于布局上次给出的尺寸 ⇒ 该轴尺寸由布局决定，用记录的原始尺寸；
+ * 否则说明被手动缩放 / 撤销 / 远端修改过 ⇒ 以当前尺寸为准（记录过期也不会误用）
+ */
+function getBaseSize(item: Pen): Box {
+  const basis = item.flexBasis;
+  const same = (a: number, b: number) => Math.abs(a - b) <= EPS;
+  return {
+    x: item.x,
+    y: item.y,
+    width: basis && same(item.width, basis.layoutWidth) ? basis.width : item.width,
+    height: basis && same(item.height, basis.layoutHeight) ? basis.height : item.height,
+  };
+}
+
+/** 布局结果与原始尺寸不同则记录（供下次布局还原），相同则清除记录 */
+function recordBaseSize(item: Pen, base: Box, rect: Box) {
+  if (Math.abs(rect.width - base.width) > EPS || Math.abs(rect.height - base.height) > EPS) {
+    item.flexBasis = { width: base.width, height: base.height, layoutWidth: rect.width, layoutHeight: rect.height };
+  } else if (item.flexBasis) {
+    delete item.flexBasis;
+  }
+}
+
 /**
  * 对单个 flex 容器重新布局，直接修改 penMap 中的图元，并把快照追加到 before / after。
  * 所有参与布局的子图元都会记录快照（即使位置没变），保证拖拽 / 缩放过程中首帧快照完整，撤销可还原。
@@ -351,12 +380,21 @@ function applyFlexLayout(
   }
 
   const items = (container.children || []).map((id) => penMap.get(id)).filter(isLayoutItem);
-  const rects = calcFlexLayout(container, items);
+  // 用原始尺寸参与计算：放大 / 收缩 / 拉伸之后容器再变化时，图元能回到原来的尺寸
+  const bases = new Map(items.map((item): [string, Box] => [item.id, getBaseSize(item)]));
+  const rects = calcFlexLayout(
+    container,
+    items.map((item) => ({ ...pickLayoutFields(item), ...bases.get(item.id) }) as Pen),
+  );
   for (const item of items) {
     const rect = rects.get(item.id);
     if (!rect) {
       continue;
     }
+    // 先记操作前快照（merge 时同一图元以最早一份为准），再改原始尺寸记录，
+    // 这样下面 resizePen / translatePen 生成的操作后快照才带上新记录，撤销 / 重做都能还原
+    before.push(patchClone(item, { patchFlag }));
+    recordBaseSize(item, bases.get(item.id), rect);
     const sizeChanged = Math.abs(rect.width - item.width) > EPS || Math.abs(rect.height - item.height) > EPS;
     if (sizeChanged && item.width > 0 && item.height > 0) {
       // stretch / grow / shrink 改变尺寸：复用 resizePen，锚点 / 旋转中心 / 后代按同一套规则换算
