@@ -2607,7 +2607,9 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
             }
           }
         } else {
-          penDraws[pen.type](ctx, pen);
+          // 第三个参数提供逐帧重绘能力（requestFrame），图表数据过渡动画等使用；
+          // hover / calc 线程不传，图元应视为无动画直接画终态
+          penDraws[pen.type](ctx, pen, dcEnv);
         }
       }
     } else {

@@ -65,6 +65,8 @@ export interface ChartPen extends Pen {
   yAxis?: AxisConfig;
   tickLabel?: TickLabelConfig;
   titleLabel?: TitleLabelConfig;
+  /** 数据过渡动画，默认开启；false 关闭 */
+  chartAnimation?: boolean;
 }
 
 export const defaultColors = ['#1890ff', '#2fc25b', '#facc14', '#c23531', '#2f4554', '#61a0a8', '#d48265'];

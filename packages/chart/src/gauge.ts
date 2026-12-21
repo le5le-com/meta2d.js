@@ -1,5 +1,6 @@
 import type { Meta2d, Pen } from '@meta2d/core';
 import { ChartPen, getColors } from './common';
+import { animatedValues, ChartDrawEnv } from './animate';
 
 type TimerHandle = ReturnType<typeof setInterval>;
 const clockTimers = new Map<string, TimerHandle>();
@@ -71,7 +72,7 @@ function drawArc(ctx: CanvasRenderingContext2D, x: number, y: number, radius: nu
 }
 
 /** 绘制 1.0 风格的仪表盘和时钟。 */
-export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
+export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen, env?: ChartDrawEnv) {
   const width = Math.max(1, finite(pen.width, 1));
   const height = Math.max(1, finite(pen.height, 1));
   const centerX = finite(pen.x, 0) + width / 2;
@@ -88,6 +89,9 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const scale = Math.max(0.1, finite((pen.calculative as { scale?: number } | undefined)?.scale, 1));
   const colors = getColors(pen);
   const backgroundWidth = Math.max(2, radius / 10);
+  // 数值过渡：指针、进度弧和中间数字一起动画；入场从最小值扫到当前值。时钟每秒跳动，不做动画
+  const targetValue = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
+  const shownValue = pen.isClock ? targetValue : animatedValues(pen, env, [targetValue], () => min)[0];
 
   ctx.save();
   ctx.lineCap = 'round';
@@ -98,7 +102,7 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   let pointerColor = colors[0] || '#1890ff';
   if (!pen.isClock) {
     const segments = getAxisSegments(pen);
-    const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
+    const value = shownValue;
     const valueRatio = Math.min(1, Math.max(0, (value - min) / Math.max(safeMax - min, Number.EPSILON)));
     // 这里保持 1.0 的倒序覆盖绘制：每段都从起点绘制到当前值或该段阈值。
     // 后绘制的低阈值区间会覆盖前面较高阈值区间，最终形成连续的分段颜色。
@@ -163,8 +167,7 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
     drawPointer(ctx, centerX, centerY, radius * 0.7, degreeToRadian(minute * 6 - 90), pen.color || '#555');
     drawPointer(ctx, centerX, centerY, radius * 0.8, degreeToRadian(second * 6 - 90), '#f04864');
   } else {
-    const value = Math.min(safeMax, Math.max(min, finite(pen.value, min)));
-    drawPointer(ctx, centerX, centerY, radius * 0.8, arc.start + arc.sweep * ((value - min) / Math.max(safeMax - min, Number.EPSILON)), pointerColor);
+    drawPointer(ctx, centerX, centerY, radius * 0.8, arc.start + arc.sweep * ((shownValue - min) / Math.max(safeMax - min, Number.EPSILON)), pointerColor);
   }
 
   const title = pen.titleLabel;
@@ -173,7 +176,10 @@ export function gauge(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const clockText = `${String(Math.floor(finite(pen.hourvalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.minutevalue, 0))).padStart(2, '0')}:${String(Math.floor(finite(pen.secondvalue, 0))).padStart(2, '0')}`;
-  const valueText = `${Math.round(finite(pen.value, min) * 1000) / 1000} ${pen.unit || ''}`.trim();
+  // 动画中数字随之滚动：按目标值的小数位数取整，避免中间帧出现一长串小数
+  const decimals = Math.min(3, (String(finite(pen.value, min)).split('.')[1] || '').length);
+  const displayValue = shownValue === targetValue ? finite(pen.value, min) : Number(shownValue.toFixed(decimals));
+  const valueText = `${Math.round(displayValue * 1000) / 1000} ${pen.unit || ''}`.trim();
   ctx.fillText(pen.isClock ? clockText : valueText, centerX, centerY + radius * 0.55);
   if (pen.isClock) {
     ctx.fillStyle = pen.color || '#999999';

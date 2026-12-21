@@ -1,33 +1,53 @@
 import { ChartPen, getColors, getItemName, getNumericValue, getSeries, parseRadius } from './common';
+import { animatedValues, ChartDrawEnv } from './animate';
+
+const START_ANGLE = -Math.PI / 2;
 
 /** 绘制单环或多环饼图，并支持标签及引导线。 */
-export function pieChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
+export function pieChart(ctx: CanvasRenderingContext2D, pen: ChartPen, env?: ChartDrawEnv) {
   const series = getSeries(pen);
   if (!series.length) return;
   const colors = getColors(pen);
   const centerX = pen.x + pen.width / 2;
   const centerY = pen.y + pen.height / 2;
   const baseRadius = Math.min(pen.width, pen.height) / 2;
+
+  // 动画对象是每个扇区的结束角（累计角度）：数据变化时扇区边界平滑移动；入场时整圈从起始角展开
+  const targetEnds = series.flatMap((items) => {
+    const total = items.reduce<number>((sum, item) => sum + Math.max(0, getNumericValue(item)), 0);
+    let acc = START_ANGLE;
+    return items.map((item) => (acc += total ? (Math.max(0, getNumericValue(item)) / total) * Math.PI * 2 : 0));
+  });
+  const shownEnds = animatedValues(pen, env, targetEnds, () => START_ANGLE);
+
   let colorIndex = 0;
+  let offset = 0;
   series.forEach((items, seriesIndex) => {
+    const seriesOffset = offset;
+    offset += items.length;
     const radius = pen.chartsRadius?.[seriesIndex] || [];
     const inner = parseRadius(radius[0], baseRadius, series.length > 1 ? (baseRadius * seriesIndex) / series.length : 0);
     const outer = parseRadius(radius[1], baseRadius, (baseRadius * (seriesIndex + 1)) / series.length);
     if (outer <= inner) return;
     const total = items.reduce<number>((sum, item) => sum + Math.max(0, getNumericValue(item)), 0);
     if (!total) return;
-    let start = -Math.PI / 2;
-    items.forEach((item) => {
-      const value = Math.max(0, getNumericValue(item));
-      const end = start + (value / total) * Math.PI * 2;
+    let start = START_ANGLE;
+    items.forEach((item, itemIndex) => {
+      const end = shownEnds[seriesOffset + itemIndex];
       const color = colors[colorIndex++ % colors.length];
+      // 动画中扇区可能还没展开（宽度为 0），跳过绘制避免出现零宽描边和重叠标签
+      if (end - start <= 1e-4) {
+        start = end;
+        return;
+      }
       ctx.save();
       ctx.beginPath();
       ctx.arc(centerX, centerY, outer, start, end);
       ctx.arc(centerX, centerY, inner, end, start, true);
       ctx.closePath();
       ctx.fillStyle = color;
-      ctx.strokeStyle = '#fff';
+      // 扇区分隔线颜色：深色大屏上需与背景一致，默认白色
+      ctx.strokeStyle = pen.borderColor || '#fff';
       ctx.lineWidth = Math.max(1, pen.lineWidth || 2);
       ctx.fill();
       ctx.stroke();

@@ -1,8 +1,9 @@
 import { ChartPen, getColors, getNumericValue, getSeries } from './common';
 import { drawAxis } from './axis';
+import { animatedValues, ChartDrawEnv } from './animate';
 
 /** 绘制折线图，支持多序列、平滑曲线和数据点描边。 */
-export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
+export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen, env?: ChartDrawEnv) {
   const { rect, range } = drawAxis(ctx, pen);
   const series = getSeries(pen);
   if (!series.length) return;
@@ -10,12 +11,21 @@ export function lineChart(ctx: CanvasRenderingContext2D, pen: ChartPen) {
   const count = Math.max(pen.xAxisData?.length || 0, ...series.map((item) => item.length), 1);
   const min = range.min ?? 0;
   const max = range.max ?? 1;
-  const valueToPoint = (value: number, index: number) => ({
-    x: rect.x + ((index + 0.5) * rect.width) / count,
-    y: rect.y + rect.height - ((value - min) / Math.max(max - min, Number.EPSILON)) * rect.height,
-  });
+  // 动画对象是数据点在坐标轴中的比例（0 底部 ~ 1 顶部），每帧再换算成屏幕坐标。
+  // 不能直接对屏幕坐标插值：拖动 / 缩放图元会被当成数据变化，过渡中图形画到图元范围外留下残影。
+  // 坐标轴范围变化时比例改变，点仍会平滑移动；入场从底部升起
+  const bottom = rect.y + rect.height;
+  const span = Math.max(max - min, Number.EPSILON);
+  const targetRatio = series.flatMap((values) => values.map((item) => (getNumericValue(item) - min) / span));
+  const shownRatio = animatedValues(pen, env, targetRatio, () => 0);
+
+  let offset = 0;
   series.forEach((values, seriesIndex) => {
-    const points = values.map((item, index) => valueToPoint(getNumericValue(item), index));
+    const points = values.map((_, index) => ({
+      x: rect.x + ((index + 0.5) * rect.width) / count,
+      y: bottom - shownRatio[offset + index] * rect.height,
+    }));
+    offset += values.length;
     if (!points.length) return;
     ctx.save();
     ctx.strokeStyle = colors[seriesIndex % colors.length];
