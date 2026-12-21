@@ -2626,7 +2626,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
         ctx.fill();
       }
 
-      if (pen.id === hoverId) {
+      // 仅在显式配置悬停颜色时绘制边界框，避免仅设置 textHoverColor 时用默认色描出白框
+      if (pen.id === hoverId && pen.hoverColor) {
         // 绘画边界盒子
         ctx.strokeRect(pen.x, pen.y, pen.width, pen.height);
       }
