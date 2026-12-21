@@ -2982,7 +2982,13 @@ export class Meta2d extends HTMLElement {
    *   - queued.partial：update 里不改几何的条目只带改动的键（见 valsToPens 的 partial），calc 按键合并；
    *   - 回声不带 update（主线程这份就是最新的，见 queuedUpdates），render 画完回 PatchRendered（背压）。
    */
-  patch(add: Pen[], remove?: Pen[], beforeUpdate?: Pen[], update?: Pen[], queued?: { partial?: boolean }) {
+  patch(
+    add: Pen[],
+    remove?: Pen[],
+    beforeUpdate?: Pen[],
+    update?: Pen[],
+    queued?: { partial?: boolean; fromData?: boolean },
+  ) {
     const replacing = new Set(remove?.map((pen) => pen.id));
     if (add) {
       for (const pen of add) {
@@ -3055,7 +3061,7 @@ export class Meta2d extends HTMLElement {
         });
       }
     }
-    this.emitter.emit('patch', { add, remove, beforeUpdate, update });
+    this.emitter.emit('patch', { add, remove, beforeUpdate, update, fromData: !!queued?.fromData });
     return seq;
   }
 
@@ -3070,9 +3076,11 @@ export class Meta2d extends HTMLElement {
     }
 
     const preventEvent = options?.preventEvent === true;
+    const fromData = options?.fromData === true;
     const patchVals = (val as IValue[]).map((item) => ({
       ...item,
       __preventEvent: preventEvent,
+      __fromData: fromData,
     }));
 
     // 可批量显示变化。可优化逻辑造成的覆盖更新时的显示性能
@@ -3206,6 +3214,8 @@ export class Meta2d extends HTMLElement {
 
     let vals = this.patchQueue.slice();
     this.patchQueue.length = 0;
+    // 整批都来自数据推送才算数据更新；混入了编辑修改则按普通修改处理
+    const fromData = vals.every((item) => item.__fromData === true);
     // 先合并数据；同一目标只要有一次未明确阻止事件，最终就允许触发事件。
     const map: Record<string, IValue> = {};
     vals.forEach((item) => {
@@ -3228,10 +3238,10 @@ export class Meta2d extends HTMLElement {
     this.valsToPens(vals, beforePens, updatePens, partial);
     // 两种格式的条目分两条 Patch 发：calc 按消息上的 partial 标记决定怎么合并
     if (partial.update.length) {
-      this.patch(undefined, undefined, partial.beforeUpdate, partial.update, { partial: true });
+      this.patch(undefined, undefined, partial.beforeUpdate, partial.update, { partial: true, fromData });
     }
     if (updatePens.length) {
-      this.patch(undefined, undefined, beforePens, updatePens, {});
+      this.patch(undefined, undefined, beforePens, updatePens, { fromData });
     }
     this.updateActiveBoundary([...partial.update, ...updatePens]);
   }
@@ -3279,6 +3289,8 @@ export class Meta2d extends HTMLElement {
     for (const val of vals) {
       const currentPreventEvent = val.__preventEvent === true;
       delete val.__preventEvent;
+      // 内部标记，不能写进图元
+      delete val.__fromData;
       if (val.tag && !val.id) {
         // 通过tag批量更新
         for (const [, p] of this.penMap) {

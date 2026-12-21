@@ -1623,11 +1623,8 @@ function onMessageCallback(this: Meta2d, e: MessageEvent) {
     return;
   }
 
-  if (this.options.mode === Mode.Edit) {
-    return;
-  }
-
-  this.setValue(e.data.values, e.data.options);
+  // 编辑态也实时刷新数据；标记 fromData，业务层据此不计入图纸修改（不影响保存 dot）
+  this.setValue(e.data.values, { ...e.data.options, fromData: true });
 }
 
 function onMagnifier(this: Meta2d, e: MessageEvent) {
