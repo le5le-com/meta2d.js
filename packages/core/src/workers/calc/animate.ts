@@ -240,7 +240,9 @@ function groupNodeValue(node: GroupNode, permanent: boolean): Pen {
   node.styles = { ...node.parent?.styles, ...ownStyles };
   const result: Pen = { id: base.id };
   for (const key of node.tree.styleKeys) {
-    result[key] = key in node.styles ? node.styles[key] : base[key];
+    // visible 不继承父级：子图元保留自身显隐，父级隐藏的效果由渲染/拾取沿父级链判断
+    const styles = key === 'visible' ? ownStyles : node.styles;
+    result[key] = key in styles ? styles[key] : base[key];
   }
   if (!node.tree.hasGeometry) return result;
 

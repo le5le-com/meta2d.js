@@ -973,6 +973,16 @@ function onPatch(this: Meta2d, e: MessageEvent) {
       svgResized.push(pen.id);
     }
   });
+  // 父级 visible 不再写入子图元，子孙 DOM 图元的显隐需在父级变化后按有效可见性重新计算
+  update?.forEach((item: Pen) => {
+    if (!('visible' in item)) return;
+    const pen = this.penMap.get(item.id);
+    if (!pen?.children?.length) return;
+    for (const child of getAllChildren(this.penMap, pen)) {
+      const elem = this.componentElementMap.get(child.id);
+      elem && this.setElementStyle(elem, child);
+    }
+  });
   if (hoverGeometryChanged) {
     this.hover = undefined;
     this.hoverTopId = undefined;

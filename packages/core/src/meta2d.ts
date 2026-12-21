@@ -129,7 +129,7 @@ import {
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
 import { getLocalVars, getter, s8 } from './utils';
-import { resizeAnchor, updateConnectedLines } from './models/pen/service';
+import { isEffectiveVisible, resizeAnchor, updateConnectedLines } from './models/pen/service';
 
 import { penDefines } from './diagrams';
 import { DynamicComponentManager, DynamicRegisterResult } from './dynamic/manager';
@@ -3368,10 +3368,10 @@ export class Meta2d extends HTMLElement {
     // 先把组合几何和样式变化展开成子图元的值，再统一生成补丁，保证即时、队列和撤销路径一致。
     // 按父到子的顺序传播；同一批显式指定的子图元属性优先，避免重复缩放或覆盖独立配置。
     const rectKeys = ['x', 'y', 'width', 'height'] as const;
-    // 容器（带 container）自身会绘制，样式只属于它自己，不下发给子图元；
-    // 仅 visible 继续下发，避免隐藏容器后子图元悬空显示。组合（不绘制）保持全部下发
+    // 容器（带 container）自身会绘制，样式只属于它自己，不下发给子图元；组合（不绘制）下发样式。
+    // visible 一律不下发：子图元保留自身显隐，父级隐藏时由渲染/拾取/DOM 沿父级链判断有效可见性
     const isPropagatedStyle = (pen: Pen, key: string) =>
-      GroupStylePropSet.has(key) && (!pen.container || key === 'visible');
+      key !== 'visible' && GroupStylePropSet.has(key) && !pen.container;
     const groupUpdates = Array.from(oldPenMap.keys()).filter(
       (pen) => {
         const value = oldPenMap.get(pen);
@@ -4261,7 +4261,7 @@ export class Meta2d extends HTMLElement {
       return;
     }
 
-    pens = pens?.filter((pen) => !pen.locked && pen.visible !== false);
+    pens = pens?.filter((pen) => !pen.locked && isEffectiveVisible(pen, this.penMap));
 
     if (pens) {
       if (pens.length === 1) {
@@ -5018,7 +5018,14 @@ export class Meta2d extends HTMLElement {
       return;
     }
         // 由 setViewPosition 对每个 HTML 图元逐个调用，必须是 O(1) 判定
-    if (!this.inViewPenIdSet?.has(val.id) || val.visible === false) {
+    // val 可能是比 penMap 更新的补丁，自身 visible 以 val 为准；祖先显隐沿父级链判断（层级有限，开销可忽略）
+    const parentId = val.parentId ?? this.penMap.get(val.id)?.parentId;
+    const parent = parentId ? this.penMap.get(parentId) : undefined;
+    if (
+      !this.inViewPenIdSet?.has(val.id) ||
+      val.visible === false ||
+      (parent && !isEffectiveVisible(parent, this.penMap))
+    ) {
       elem.style.visibility = 'hidden';
       return;
     }
