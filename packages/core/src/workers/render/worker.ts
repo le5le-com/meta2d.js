@@ -2475,6 +2475,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
     pen.fillStyles = undefined;
     // 图片和 GIF 保持默认透明，只使用图元显式配置的背景及状态背景。
     const isImagePen = pen.type === 'image' || pen.type === 'gif';
+    // text 图元只靠文字显示，没有文字时保持透明，不画未知图元的占位背景
+    const isTextPen = pen.type === 'text';
     const lineGradient = pen.lineGradient || (!pen.color ? data.lineGradient : undefined);
 
     // 基础样式使用下面方式性能提高1倍
@@ -2620,7 +2622,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
           ctx.rect(pen.x, pen.y, pen.width, pen.height);
           ctx.fill();
         }
-      } else if (!isImagePen && !hasText(pen.text) && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
+      } else if (!isImagePen && !isTextPen && !hasText(pen.text) && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
         // 图片加载前或加载失败时保持透明，其他未注册图元仍使用默认占位背景。
         ctx.fillStyle = data.unknowBackground || '#d9d9d960';
         ctx.beginPath();

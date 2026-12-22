@@ -505,7 +505,7 @@ function renderPen(ctx: SvgContext, meta2d: Meta2d, pen: Pen, assets: SvgAssets)
           ctx.fillStyle = fillStyle;
           ctx.fillRect(pen.x, pen.y, pen.width, pen.height);
         });
-      } else if (!hasText(pen.text) && !pen.image) {
+      } else if (pen.type !== 'text' && !hasText(pen.text) && !pen.image) {
         ctx.fillStyle = meta2d.options.unknowBackground || '#d9d9d960';
         ctx.fillRect(pen.x, pen.y, pen.width, pen.height);
       }

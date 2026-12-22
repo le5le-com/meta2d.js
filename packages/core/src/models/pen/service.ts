@@ -325,7 +325,8 @@ export function createGradient(
     gradient = ctx.createLinearGradient(x0, y0, x1, y1);
   }
 
-  for (const item of gradientConfig.colorStops) {
+  // colorStops 为可选字段，缺省时按空数组处理
+  for (const item of gradientConfig.colorStops || []) {
     gradient.addColorStop(item.i, item.color);
   }
 

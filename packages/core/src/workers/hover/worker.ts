@@ -1554,7 +1554,7 @@ function renderDraggingPens() {
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
       ctx.stroke();
-    } else if (!hasText(pen.text) && !pen.icon && !pen.image) {
+    } else if (pen.type !== 'text' && !hasText(pen.text) && !pen.icon && !pen.image) {
       ctx.fillStyle = data.unknowBackground || '#d9d9d960';
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
