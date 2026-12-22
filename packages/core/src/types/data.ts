@@ -203,4 +203,7 @@ export interface CollaboratePointer {
   y: number;
   width: number;
   height: number;
+  rotate?: number;
+  /** 操作者最后一次修改该图元的时间（Date.now，跨线程可比较） */
+  time: number;
 }

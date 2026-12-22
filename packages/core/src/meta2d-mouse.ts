@@ -273,7 +273,7 @@ function handleEditAnchorDown(this: Meta2d): boolean {
   }
 
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
-  if (!pen || pen.locked || pen.disableAnchor) {
+  if (!pen || pen.locked || pen.disableAnchor || blockOccupiedPen.call(this, pen)) {
     return true;
   }
 
@@ -521,6 +521,8 @@ function persistDynamicAnchor(this: Meta2d): Point | undefined {
 /** 从当前悬浮锚点统一进入连线状态，并保存真实起点引用。 */
 function startDrawingLineFromHoverAnchor(this: Meta2d): boolean {
   if (!canConnectAnchor(this.hoverAnchor, true)) return true;
+  // 从锚点出线会修改起点图元的 connectedLines，被占用时同样拦截
+  if (blockOccupiedPen.call(this, this.hover?.id ? this.penMap.get(this.hover.id) : undefined)) return true;
   const anchor = persistDynamicAnchor.call(this);
   const pen = this.hover?.id ? this.penMap.get(this.hover.id) : undefined;
   if (!pen || pen.locked || pen.disableAnchor || !anchor) {
@@ -697,6 +699,19 @@ function handleRightClickDown(this: Meta2d): void {
 /**
  * 处理图元选择
  */
+/** 图元被其他协作者占用时拦截操作，并通知业务层提示；返回 true 表示已拦截。 */
+function blockOccupiedPen(this: Meta2d, pen: Pen | undefined): boolean {
+  const occupier = pen && this.getPenOccupier(pen);
+  if (!occupier) {
+    return false;
+  }
+  this.emitter.emit('collaborate', {
+    type: 'occupied',
+    data: [{ pen, occupier }],
+  });
+  return true;
+}
+
 function handlePenSelection(this: Meta2d): void {
   // 编辑态 Alt+点击：直接选中鼠标下最上层的图元（不换成父图元，锁定的也能选）。
   // 放到松开时（handleDirectSelect）做：按下时仍按普通点击选，Alt+拖拽照旧复制当前选择 / 整个编组
@@ -735,7 +750,7 @@ function handlePenSelection(this: Meta2d): void {
   // Shift / Ctrl 多选
   if (this.mousedown.shiftKey || this.mousedown.ctrlKey) {
     const pen = this.penMap.get(hoverId);
-    if (!pen || !toggleActivePen.call(this, pen)) return;
+    if (!pen || blockOccupiedPen.call(this, pen) || !toggleActivePen.call(this, pen)) return;
   } else {
     // 单选
     if (this.options.mode === Mode.Run) {
@@ -766,6 +781,11 @@ function handlePenSelection(this: Meta2d): void {
     }
     const pen = this.penMap.get(hoverId);
     if (!pen) return;
+    if (blockOccupiedPen.call(this, pen)) {
+      // 被占用时清空原有选择，之后的拖动按框选处理（框选同样跳过被占用图元）
+      this.activePens.length && this.clearActive();
+      return;
+    }
     this.activePens = [pen];
 
     if (this.options.mode === Mode.Run) {
@@ -817,7 +837,7 @@ function toggleActivePen(this: Meta2d, pen: Pen): boolean {
 /** Alt+点击（按下到松开没有拖动）：选中按下时鼠标下最上层的图元；带 Shift / Ctrl 则加选或减选它 */
 function handleDirectSelect(this: Meta2d, e: { shiftKey?: boolean; ctrlKey?: boolean }) {
   const pen = this.penMap.get(this.directPenId);
-  if (!pen) {
+  if (!pen || blockOccupiedPen.call(this, pen)) {
     return;
   }
   if (e.shiftKey || e.ctrlKey) {
@@ -1729,7 +1749,7 @@ export function selectPensDone(this: Meta2d, e: { x: number; y: number }) {
       pen.ey = pen.y + pen.height;
     }
 
-    if (pen.parentId || pen.locked || pen.visible === false || isTinyPen(pen)) {
+    if (pen.parentId || pen.locked || pen.visible === false || isTinyPen(pen) || this.getPenOccupier(pen)) {
       continue;
     }
 

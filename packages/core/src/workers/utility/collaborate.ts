@@ -1,4 +1,4 @@
-import { WorkerMessage } from '../../types';
+import { InteractionMode, WorkerMessage } from '../../types';
 import type { Datasource, Meta2dData } from '../../types';
 import type { Pen, VectorGeom } from '../../models';
 import { collaboratePageKeys, defaultCollaborateColors } from '../../const';
@@ -483,6 +483,8 @@ export function updateCollaboratePointers(this: Meta2d, patch: unknown, uid: unk
       y: pen.y,
       width: pen.width,
       height: pen.height,
+      rotate: pen.rotate,
+      time: Date.now(),
     });
   }
 
@@ -498,11 +500,36 @@ export function updateCollaboratePointers(this: Meta2d, patch: unknown, uid: unk
     collaboratePointer.y = pen.y;
     collaboratePointer.width = pen.width;
     collaboratePointer.height = pen.height;
+    collaboratePointer.rotate = pen.rotate;
   }
 
   this.hoverWorker?.postMessage({
     action: WorkerMessage.Collaborate,
     pointers: Array.from(this.collaboratePointers.values()),
+  });
+
+  releaseOccupiedActivePens.call(this);
+}
+
+/** 本地已选中的图元被他人占用时，自动取消选中并通知业务层提示。 */
+function releaseOccupiedActivePens(this: Meta2d) {
+  // 拖拽、缩放等交互进行中不打断，避免状态机错乱
+  if (!this.activePens?.length || this.interactionStateMachine.state !== InteractionMode.None) {
+    return;
+  }
+  const occupied = this.activePens.filter((pen) => this.getPenOccupier(pen));
+  if (!occupied.length) {
+    return;
+  }
+  const rest = this.activePens.filter((pen) => !occupied.includes(pen));
+  if (rest.length) {
+    this.active(rest);
+  } else {
+    this.clearActive();
+  }
+  this.emitter.emit('collaborate', {
+    type: 'occupied',
+    data: occupied.map((pen) => ({ pen, occupier: this.getPenOccupier(pen) })),
   });
 }
 

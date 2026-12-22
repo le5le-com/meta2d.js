@@ -19,7 +19,13 @@ import {
   PlayState,
   InteractionMode,
 } from './types';
-import { GroupStylePropSet, RotateCursors, collaboratePageKeys, defaultOptions } from './const';
+import {
+  GroupStylePropSet,
+  RotateCursors,
+  collaborateIdleHideTime,
+  collaboratePageKeys,
+  defaultOptions,
+} from './const';
 import { KeydownFns, translatePens } from './meta2d-keyevent';
 import { loadImages, messageFns, perfWaiters } from './meta2d-message';
 import { PerfReport } from './perf/types';
@@ -4311,12 +4317,44 @@ export class Meta2d extends HTMLElement {
     return [groupPen, ...componentPens];
   }
 
+  /**
+   * 多人协作编辑时，返回正在占用该图元的其他成员；未被占用返回 undefined。
+   * 占用规则：成员最近修改过的图元在空闲超时内被占用；图元本身、其祖先或后代被占用都算占用。
+   */
+  getPenOccupier(pen: Pen): CollaboratePointer | undefined {
+    if (!pen?.id || !this.collaborate || this.options.mode !== Mode.Edit || !this.collaboratePointers.size) {
+      return;
+    }
+    const now = Date.now();
+    for (const pointer of this.collaboratePointers.values()) {
+      if (now - pointer.time >= collaborateIdleHideTime) {
+        continue;
+      }
+      // 被占用图元是 pen 本身或 pen 的后代：沿被占用图元的祖先链向上查找
+      let id: string | undefined = pointer.id;
+      while (id) {
+        if (id === pen.id) {
+          return pointer;
+        }
+        id = this.penMap.get(id)?.parentId;
+      }
+      // pen 的祖先被占用：沿 pen 的祖先链向上查找
+      let parentId = this.penMap.get(pen.id)?.parentId;
+      while (parentId) {
+        if (parentId === pointer.id) {
+          return pointer;
+        }
+        parentId = this.penMap.get(parentId)?.parentId;
+      }
+    }
+  }
+
   active(pens?: Pen[], activeBoundary?: Rect) {
     if (!pens?.length && !this.activePens?.length) {
       return;
     }
 
-    pens = pens?.filter((pen) => !pen.locked && isEffectiveVisible(pen, this.penMap));
+    pens = pens?.filter((pen) => !pen.locked && isEffectiveVisible(pen, this.penMap) && !this.getPenOccupier(pen));
 
     if (pens) {
       if (pens.length === 1) {

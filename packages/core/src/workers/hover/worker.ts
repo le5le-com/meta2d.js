@@ -46,6 +46,7 @@ import { deepClone, hasText, pSBC, rgba, s8 } from '../../utils';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { DragAnchorType } from './const';
+import { collaborateIdleDimTime, collaborateIdleHideTime } from '../../const/options';
 import { probe } from '../../perf/probe';
 import { applyDynamicWorkerMessage, DynamicDrawEnv } from '../../dynamic/runtime';
 
@@ -90,7 +91,36 @@ let dragAnchorIndex: number;
 let activeLine: Pen;
 let activeAnchor: Point;
 let draggingAnchor: Point;
-const collaboratePointers = new Map<string, CollaboratePointer>();
+/**
+ * 协作指针及其过渡动画状态（按 uid），坐标为画布坐标系下的指针尖端位置。
+ * moveStart / fadeStart / leaveStart 使用本线程 performance.now；空闲判断使用 pointer.time（Date.now）。
+ */
+interface CollaboratePointerAnim {
+  pointer: CollaboratePointer;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  moveStart: number;
+  fadeStart: number;
+  /** 成员离开（或图元被删除）的时间，存在时进入淡出，淡出结束后移除 */
+  leaveStart?: number;
+}
+const collaboratePointerAnims = new Map<string, CollaboratePointerAnim>();
+/** 移动、淡入、离开淡出的时长 */
+const collaborateAnimDuration = 250;
+/** 空闲变暗 / 隐藏的渐变时长 */
+const collaborateIdleFadeDuration = 400;
+/** 空闲后的半透明程度 */
+const collaborateIdleAlpha = 0.4;
+/** 名称标签最大宽度（屏幕像素），超出显示省略号 */
+const collaborateLabelMaxWidth = 160;
+/** 用户名截断结果缓存，避免逐帧 measureText */
+const collaborateLabelCache = new Map<string, { text: string; width: number }>();
+/** 标签文字颜色缓存（按底色） */
+const collaborateTextColorCache = new Map<string, string>();
+let collaborateFramePending = false;
+let collaborateTimer: ReturnType<typeof setTimeout> | undefined;
 let dragRedrawLine: boolean;
 let snap: {
   offsetX?: number; // 吸附后的x的偏移坐标
@@ -557,16 +587,232 @@ function loadIconfontsAndRedraw(iconfonts?: string[]) {
 
 function onCollaborate(e: MessageEvent) {
   if (e.data.clear) {
-    collaboratePointers.clear();
+    // 切换页面 / 退出协作：直接清空，不做淡出
+    collaboratePointerAnims.clear();
   } else if (Array.isArray(e.data.pointers)) {
-    collaboratePointers.clear();
+    const now = performance.now();
+    const uids = new Set<string>();
     for (const pointer of e.data.pointers as CollaboratePointer[]) {
-      if (pointer?.id && pointer.color) {
-        collaboratePointers.set(pointer.uid, pointer);
+      if (pointer?.id && pointer.color && isValidPointerRect(pointer)) {
+        uids.add(pointer.uid);
+        updateCollaboratePointerAnim(pointer, now);
+      }
+    }
+    // 不在最新列表中的指针（成员离开、图元被删除）进入淡出
+    for (const [uid, anim] of collaboratePointerAnims) {
+      if (!uids.has(uid) && anim.leaveStart === undefined) {
+        anim.leaveStart = now;
       }
     }
   }
+  scheduleCollaborateAnim();
   render();
+}
+
+function isValidPointerRect(pointer: CollaboratePointer) {
+  return (
+    Number.isFinite(pointer.x) &&
+    Number.isFinite(pointer.y) &&
+    Number.isFinite(pointer.width) &&
+    Number.isFinite(pointer.height)
+  );
+}
+
+function easeOutCubic(t: number) {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function clamp01(t: number) {
+  return Math.min(Math.max(t, 0), 1);
+}
+
+/**
+ * 空闲透明度：空闲超过 collaborateIdleDimTime 渐变为半透明，
+ * 超过 collaborateIdleHideTime 渐变为完全隐藏（此时主线程也释放占用）。
+ */
+function getCollaborateIdleAlpha(idle: number) {
+  if (idle < collaborateIdleDimTime) {
+    return 1;
+  }
+  if (idle < collaborateIdleHideTime) {
+    const t = clamp01((idle - collaborateIdleDimTime) / collaborateIdleFadeDuration);
+    return 1 - (1 - collaborateIdleAlpha) * t;
+  }
+  const t = clamp01((idle - collaborateIdleHideTime) / collaborateIdleFadeDuration);
+  return collaborateIdleAlpha * (1 - t);
+}
+
+/** 计算动画在当前时刻的位置与透明度（淡入 × 空闲 × 离开淡出） */
+function getCollaborateAnimState(anim: CollaboratePointerAnim, now: number, dateNow: number) {
+  const moveT = easeOutCubic(clamp01((now - anim.moveStart) / collaborateAnimDuration));
+  const fadeIn = clamp01((now - anim.fadeStart) / collaborateAnimDuration);
+  const leave = anim.leaveStart === undefined ? 1 : 1 - clamp01((now - anim.leaveStart) / collaborateAnimDuration);
+  return {
+    x: anim.fromX + (anim.toX - anim.fromX) * moveT,
+    y: anim.fromY + (anim.toY - anim.fromY) * moveT,
+    alpha: fadeIn * getCollaborateIdleAlpha(dateNow - anim.pointer.time) * leave,
+  };
+}
+
+/** 目标位置变化时，从当前显示位置开始新的移动过渡；新指针（或离开中又回来的指针）原地淡入 */
+function updateCollaboratePointerAnim(pointer: CollaboratePointer, now: number) {
+  const toX = pointer.x + pointer.width / 2;
+  const toY = pointer.y + pointer.height / 2;
+  const prev = collaboratePointerAnims.get(pointer.uid);
+  if (!prev || prev.leaveStart !== undefined) {
+    collaboratePointerAnims.set(pointer.uid, {
+      pointer,
+      fromX: toX,
+      fromY: toY,
+      toX,
+      toY,
+      moveStart: now,
+      fadeStart: now,
+    });
+    return;
+  }
+  // 空闲隐藏后再次操作，重新淡入
+  if (Date.now() - prev.pointer.time >= collaborateIdleHideTime) {
+    prev.fadeStart = now;
+  }
+  prev.pointer = pointer;
+  if (prev.toX === toX && prev.toY === toY) {
+    return;
+  }
+  const current = getCollaborateAnimState(prev, now, Date.now());
+  prev.fromX = current.x;
+  prev.fromY = current.y;
+  prev.toX = toX;
+  prev.toY = toY;
+  prev.moveStart = now;
+}
+
+/**
+ * 计算下一次需要重绘的延迟：-1 无需重绘；0 下一帧；>0 等到下一个空闲阈值。
+ * 顺带移除离开淡出已结束的指针。
+ */
+function getCollaborateNextDelay() {
+  const now = performance.now();
+  const dateNow = Date.now();
+  let delay = -1;
+  for (const [uid, anim] of collaboratePointerAnims) {
+    if (anim.leaveStart !== undefined) {
+      if (now - anim.leaveStart < collaborateAnimDuration) {
+        return 0;
+      }
+      collaboratePointerAnims.delete(uid);
+      continue;
+    }
+    if (now - anim.moveStart < collaborateAnimDuration || now - anim.fadeStart < collaborateAnimDuration) {
+      return 0;
+    }
+    const idle = dateNow - anim.pointer.time;
+    let wait = -1;
+    if (idle < collaborateIdleDimTime) {
+      wait = collaborateIdleDimTime - idle;
+    } else if (idle < collaborateIdleDimTime + collaborateIdleFadeDuration) {
+      return 0;
+    } else if (idle < collaborateIdleHideTime) {
+      wait = collaborateIdleHideTime - idle;
+    } else if (idle < collaborateIdleHideTime + collaborateIdleFadeDuration) {
+      return 0;
+    }
+    if (wait >= 0 && (delay < 0 || wait < delay)) {
+      delay = wait;
+    }
+  }
+  return delay;
+}
+
+/** 动画进行中逐帧重绘，空闲时按下一个阈值定时唤醒；部分浏览器 Worker 不支持 rAF，降级为 setTimeout */
+function scheduleCollaborateAnim() {
+  if (collaborateTimer !== undefined) {
+    clearTimeout(collaborateTimer);
+    collaborateTimer = undefined;
+  }
+  if (collaborateFramePending) {
+    return;
+  }
+  const delay = getCollaborateNextDelay();
+  if (delay < 0) {
+    return;
+  }
+  const tick = () => {
+    if (!ctx) {
+      return;
+    }
+    render();
+    scheduleCollaborateAnim();
+  };
+  if (delay === 0) {
+    collaborateFramePending = true;
+    const raf: (cb: () => void) => unknown =
+      typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
+    raf(() => {
+      collaborateFramePending = false;
+      tick();
+    });
+  } else {
+    collaborateTimer = setTimeout(() => {
+      collaborateTimer = undefined;
+      tick();
+    }, delay);
+  }
+}
+
+/** 超出最大宽度的用户名截断为省略号，结果按用户名缓存 */
+function getCollaborateLabel(username: string, maxTextWidth: number) {
+  let label = collaborateLabelCache.get(username);
+  if (label) {
+    return label;
+  }
+  let text = username;
+  let width = ctx.measureText(text).width;
+  if (width > maxTextWidth) {
+    const chars = Array.from(username);
+    while (chars.length > 1) {
+      chars.pop();
+      text = chars.join('') + '…';
+      width = ctx.measureText(text).width;
+      if (width <= maxTextWidth) {
+        break;
+      }
+    }
+  }
+  label = { text, width };
+  collaborateLabelCache.set(username, label);
+  return label;
+}
+
+/** 按底色亮度选择文字颜色：浅色底（黄、青等）用深色字，其余用白字 */
+function getCollaborateTextColor(color: string) {
+  let textColor = collaborateTextColorCache.get(color);
+  if (textColor) {
+    return textColor;
+  }
+  let rgb: number[] | undefined;
+  const hex = color.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1];
+  if (hex) {
+    const full = hex.length === 3 ? hex.replace(/./g, (c) => c + c) : hex;
+    rgb = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
+  } else {
+    const match = color.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
+    rgb = match ? [match[1], match[2], match[3]].map(Number) : undefined;
+  }
+  textColor = '#fff';
+  if (rgb) {
+    // WCAG 相对亮度
+    const [r, g, b] = rgb.map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (luminance > 0.45) {
+      textColor = '#1f1f1f';
+    }
+  }
+  collaborateTextColorCache.set(color, textColor);
+  return textColor;
 }
 
 async function onFontLoad(e: MessageEvent) {
@@ -1433,7 +1679,7 @@ function render() {
 }
 
 function renderCollaboratePointers() {
-  if (!collaboratePointers.size) {
+  if (!collaboratePointerAnims.size) {
     return;
   }
 
@@ -1446,20 +1692,53 @@ function renderCollaboratePointers() {
   ctx.font = `${fontSize}px Arial, sans-serif`;
   ctx.textBaseline = 'middle';
 
-  for (const pointer of collaboratePointers.values()) {
-    if (
-      !Number.isFinite(pointer.x) ||
-      !Number.isFinite(pointer.y) ||
-      !Number.isFinite(pointer.width) ||
-      !Number.isFinite(pointer.height)
-    ) {
-      continue;
+  const now = performance.now();
+  const dateNow = Date.now();
+  const scale = data.scale || 1;
+  const invScale = 1 / scale;
+  const states: { anim: CollaboratePointerAnim; x: number; y: number; alpha: number }[] = [];
+  for (const anim of collaboratePointerAnims.values()) {
+    const state = getCollaborateAnimState(anim, now, dateNow);
+    if (state.alpha > 0) {
+      states.push({ anim, ...state });
     }
+  }
 
-    const centerX = pointer.x + pointer.width / 2;
-    const centerY = pointer.y + pointer.height / 2;
+  // 先绘制被占用图元的同色虚线框，再绘制指针，避免框线压住指针和名称
+  for (const { anim, alpha } of states) {
+    const { x, y, width, height, rotate, color } = anim.pointer;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2 * invScale;
+    ctx.setLineDash([6 * invScale, 4 * invScale]);
+    if (rotate) {
+      // 按图元中心旋转，与图元实际朝向一致
+      ctx.translate(x + width / 2, y + height / 2);
+      ctx.rotate((rotate * Math.PI) / 180);
+      ctx.translate(-(x + width / 2), -(y + height / 2));
+    }
+    // 外扩 3 个屏幕像素，避免和图元自身边框重叠
+    const gap = 3 * invScale;
+    ctx.strokeRect(x - gap, y - gap, width + gap * 2, height + gap * 2);
+    ctx.restore();
+  }
+
+  for (const { anim, x, y, alpha } of states) {
+    const pointer = anim.pointer;
+    // 平移到指针尖端后抵消画布缩放，使指针和名称保持固定屏幕尺寸；
+    // 尖端按设备像素取整，避免非整数 dpr 下文字发虚抖动
+    const screenX = Math.round((x * scale + (data.x || 0)) * dpr) / dpr;
+    const screenY = Math.round((y * scale + (data.y || 0)) * dpr) / dpr;
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, screenX * dpr, screenY * dpr);
+    ctx.globalAlpha = alpha;
+
+    const centerX = 0;
+    const centerY = 0;
     const username = typeof pointer.username === 'string' && pointer.username ? pointer.username : pointer.uid;
-    const labelWidth = Math.max(ctx.measureText(username).width + paddingX * 2, labelMinWidth);
+    const label = getCollaborateLabel(username, collaborateLabelMaxWidth - paddingX * 2);
+    const labelWidth = Math.max(label.width + paddingX * 2, labelMinWidth);
     const labelX = centerX + 16;
     const labelY = centerY + 34;
     const radius = 6;
@@ -1493,8 +1772,9 @@ function renderCollaboratePointers() {
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#fff';
-    ctx.fillText(username, labelX + paddingX, labelY + labelHeight / 2);
+    ctx.fillStyle = getCollaborateTextColor(pointer.color);
+    ctx.fillText(label.text, labelX + paddingX, labelY + labelHeight / 2);
+    ctx.restore();
   }
 
   ctx.restore();

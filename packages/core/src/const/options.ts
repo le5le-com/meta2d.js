@@ -12,6 +12,11 @@ export const defaultCollaborateColors = [
   '#E65AB7',
 ];
 
+/** 协作指针空闲多久后变为半透明（毫秒）。 */
+export const collaborateIdleDimTime = 5000;
+/** 协作指针空闲多久后隐藏，同时释放对图元的占用（毫秒）。 */
+export const collaborateIdleHideTime = 30000;
+
 /** 协作补丁允许同步的页面配置字段。 */
 export const collaboratePageKeys = [
   'width',
