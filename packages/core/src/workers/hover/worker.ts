@@ -42,7 +42,7 @@ import {
   updateConnectedLines,
   updateLineTextPosition,
 } from '../../models';
-import { deepClone, pSBC, rgba, s8 } from '../../utils';
+import { deepClone, hasText, pSBC, rgba, s8 } from '../../utils';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { DragAnchorType } from './const';
@@ -428,7 +428,7 @@ function onDragPens(e: MessageEvent) {
     draggingPens?.forEach((pen: Pen) => {
       const dx = e.data.x;
       const dy = e.data.y;
-      const shouldInitText = pen.text && pen.visible !== false && pen.textVisible !== false && !pen.textLines;
+      const shouldInitText = hasText(pen.text) && pen.visible !== false && pen.textVisible !== false && !pen.textLines;
       const hasPosition = pen.x != undefined && pen.y != undefined;
       if (shouldInitText) {
         ctx.font = getFont(pen, data);
@@ -1554,7 +1554,7 @@ function renderDraggingPens() {
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
       ctx.stroke();
-    } else if (!pen.text && !pen.icon && !pen.image) {
+    } else if (!hasText(pen.text) && !pen.icon && !pen.image) {
       ctx.fillStyle = data.unknowBackground || '#d9d9d960';
       ctx.beginPath();
       ctx.rect(pen.x, pen.y, pen.width, pen.height);
@@ -1575,7 +1575,7 @@ function renderDraggingPens() {
       renderIcon(ctx, pen);
     }
 
-    if (pen.textVisible != false && pen.text) {
+    if (pen.textVisible != false && hasText(pen.text)) {
       renderText(ctx, pen);
     }
     translateRect(pen, 0.5, 0.5);

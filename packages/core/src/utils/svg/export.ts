@@ -30,6 +30,7 @@ import {
 import { toPngFns } from '../../models/pen/handle';
 import { getPathBBox, getPathBBoxCache } from '../../workers/utility/svg';
 import { pSBC } from '../color';
+import { hasText } from '../object';
 import { getSvgDraw } from './registry';
 import { drawVector, preloadVectorImages } from '../../diagrams/base/vector';
 
@@ -504,7 +505,7 @@ function renderPen(ctx: SvgContext, meta2d: Meta2d, pen: Pen, assets: SvgAssets)
           ctx.fillStyle = fillStyle;
           ctx.fillRect(pen.x, pen.y, pen.width, pen.height);
         });
-      } else if (!pen.text && !pen.image) {
+      } else if (!hasText(pen.text) && !pen.image) {
         ctx.fillStyle = meta2d.options.unknowBackground || '#d9d9d960';
         ctx.fillRect(pen.x, pen.y, pen.width, pen.height);
       }
@@ -517,7 +518,7 @@ function renderPen(ctx: SvgContext, meta2d: Meta2d, pen: Pen, assets: SvgAssets)
     if (pen.icon) {
       renderIcon(ctx, meta2d, pen);
     }
-    if (pen.textVisible !== false && pen.text) {
+    if (pen.textVisible !== false && hasText(pen.text)) {
       renderText(ctx, meta2d, pen);
     }
   } finally {

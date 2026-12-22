@@ -52,7 +52,7 @@ import {
   translateRect,
 } from '../../models';
 import { Options } from '../../types';
-import { deepClone, pSBC, setter } from '../../utils';
+import { deepClone, hasText, pSBC, setter } from '../../utils';
 import { loadIconfonts } from '../utility/iconfont';
 import { createFontRedraw, loadFontFaceCss } from '../utility/fonts';
 import { fetchImage } from '../utility/image';
@@ -443,7 +443,7 @@ function onData(e: MessageEvent) {
     maxInkPad = 0;
     data.pens.forEach((pen: Pen) => {
       // 计算文字坐标
-      pen.text && calcTextRect(pen);
+      hasText(pen.text) && calcTextRect(pen);
 
       penMap.set(pen.id, pen);
       trackInkPad(pen);
@@ -488,7 +488,7 @@ function onData(e: MessageEvent) {
 function onDataChunk(e: MessageEvent) {
   fillDefaultAnchors(e.data.pens, e.data.defaultAnchors);
   for (const pen of e.data.pens as Pen[]) {
-    pen.text && calcTextRect(pen);
+    hasText(pen.text) && calcTextRect(pen);
     penMap.set(pen.id, pen);
     trackInkPad(pen);
   }
@@ -1921,7 +1921,7 @@ function applyPatchState(d: any) {
     // 合并时不画 ⇒ 它只会让全局的 patchPens 越攒越长，删掉
 
     // 计算文字坐标
-    if (item.text || (pen.text && item.patchFlag & PatchFlag.Rect)) {
+    if (hasText(item.text) || (hasText(pen.text) && item.patchFlag & PatchFlag.Rect)) {
       pen.textLines = undefined; // 清除文字行缓存
       pen.textBox = undefined; // 清除文字范围缓存
       calcTextRect(pen);
@@ -2135,7 +2135,7 @@ function redrawTextAfterFontsReady() {
   for (const pen of penMap.values()) {
     pen.textLines = undefined;
     pen.textBox = undefined;
-    pen.text && calcTextRect(pen);
+    hasText(pen.text) && calcTextRect(pen);
     trackInkPad(pen);
   }
   fullRepaintView();
@@ -2620,7 +2620,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
           ctx.rect(pen.x, pen.y, pen.width, pen.height);
           ctx.fill();
         }
-      } else if (!isImagePen && !pen.text && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
+      } else if (!isImagePen && !hasText(pen.text) && !pen.icon && (!pen.image || (!images[pen.image] && !gifs[pen.image]))) {
         // 图片加载前或加载失败时保持透明，其他未注册图元仍使用默认占位背景。
         ctx.fillStyle = data.unknowBackground || '#d9d9d960';
         ctx.beginPath();
@@ -2692,7 +2692,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
       renderIcon(ctx, pen);
     }
 
-    if (pen.textVisible != false && pen.text && pen.id !== inputtingPen) {
+    if (pen.textVisible != false && hasText(pen.text) && pen.id !== inputtingPen) {
       renderText(ctx, pen);
     }
     translateRect(pen, 0.5, 0.5);
@@ -3559,7 +3559,7 @@ function applyAnimationItem(data: any): Pen[] | undefined {
       Object.assign(pen, changedProperties[id]);
       if (textLayoutChanged) {
         pen.textLines = null;
-        pen.text && calcTextRect(pen);
+        hasText(pen.text) && calcTextRect(pen);
       }
       // 动画能改 lineWidth / rotate / shadow* / 文字 ⇒ 墨迹余量跟着变。
       // 每帧每个动画图元一次 inkBox（400 个 ≈ 20µs/帧），是 M7a 快路径正确性的租金。

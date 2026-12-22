@@ -9,6 +9,11 @@ export function getter(object: any, path: string) {
   return object;
 }
 
+// 文字非空判断：数字 0 也是有效文字（如数据绑定推送 0），不能用真假判断
+export function hasText(text: unknown) {
+  return text != undefined && text !== '';
+}
+
 // setter(obj, 'a.b.1', 111)
 export function setter(object: any, path: string, value: any) {
   if (path == undefined) {
