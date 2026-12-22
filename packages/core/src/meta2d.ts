@@ -2873,6 +2873,20 @@ export class Meta2d extends HTMLElement {
   }
 
   /**
+   * 外部（如图层树）预览图元悬停效果，仅绘制 hover 层，不改变 this.hover 状态。
+   * 传 id 时高亮对应图元；不传时恢复为画布当前真实的 hover 状态。
+   */
+  previewHover(id?: string) {
+    if (this.options.mode !== Mode.Edit) return;
+    const pen = id ? this.penMap.get(id) : undefined;
+    this.hoverWorker.postMessage({
+      action: WorkerMessage.Hover,
+      pen: pen || this.hover,
+      boundary: pen ? getBoundary([pen], this.textBoxs) : this.hoverBoundary,
+    });
+  }
+
+  /**
    * 平移画布，将指定图元定位到画布中心。
    */
   gotoView(pen: Pen) {
