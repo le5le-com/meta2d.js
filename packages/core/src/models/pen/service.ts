@@ -305,14 +305,22 @@ export function createGradient(
 ): CanvasGradient {
   let gradient: CanvasGradient;
 
-  const x0 = x + w * gradientConfig.x0;
-  const y0 = y + h * gradientConfig.y0;
-  const x1 = x + w * gradientConfig.x1;
-  const y1 = y + h * gradientConfig.y1;
+  // 渐变参数均为可选，缺省时补默认值，避免 undefined 参与运算得到 NaN
+  const x0 = x + w * (gradientConfig.x0 ?? 0);
+  const y0 = y + h * (gradientConfig.y0 ?? 0);
+  const x1 = x + w * (gradientConfig.x1 ?? 0);
+  const y1 = y + h * (gradientConfig.y1 ?? 0);
 
   if (gradientConfig.type === GradientType.Radial) {
     const r = h > w ? h : w;
-    gradient = ctx.createRadialGradient(x0, y0, r * gradientConfig.r0, x0, y0, r * gradientConfig.r1);
+    // r0 默认 0，r1 默认整个区域
+    const r0 = Math.max(r * (gradientConfig.r0 ?? 0), 0);
+    const r1 = Math.max(r * (gradientConfig.r1 ?? 1), 0);
+    // createRadialGradient 遇到非有限值会直接抛错（如图元坐标/尺寸为 NaN），此时回退为不绘制的透明渐变
+    if (![x0, y0, r0, r1].every(Number.isFinite)) {
+      return ctx.createLinearGradient(0, 0, 0, 0);
+    }
+    gradient = ctx.createRadialGradient(x0, y0, r0, x0, y0, r1);
   } else {
     gradient = ctx.createLinearGradient(x0, y0, x1, y1);
   }
