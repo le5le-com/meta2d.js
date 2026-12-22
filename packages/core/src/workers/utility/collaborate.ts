@@ -312,6 +312,8 @@ export function applyCollaboratePatch(this: Meta2d, value: unknown): boolean {
       const current = this.data.datasources?.find((item) => item.id === datasource.id);
       const sanitized = sanitizeCollaborateDatasource(structuredClone(datasource));
       this.addOrUpdateDatasource(restoreSensitiveDatasource(current, sanitized), false);
+      // 远端修改了数据源，本地按新配置重连
+      this.startConnect(datasource.id);
     }
     for (const id of documentData?.datasources?.remove || []) {
       if (this.data.datasources?.some((item) => item.id === id)) this.deleteDatasource(id, false);

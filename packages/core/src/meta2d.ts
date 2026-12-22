@@ -1957,37 +1957,50 @@ export class Meta2d extends HTMLElement {
     });
   }
 
-  // 添加或更新数据源。已有 SQL 查询立即刷新，其他数据源在下次打开图纸时生效。
-  addOrUpdateDatasource(datasource: Datasource, broadcast = true) {
+  /**
+   * 添加或更新数据源数据，返回存储后的数据源（新增时可取到生成的 id）。
+   * 更新为整体替换，不与旧对象合并，避免已删除的配置字段残留。
+   * 本方法不处理通信连接，调用方按操作显式调用：
+   * - 新增/编辑连接信息：startConnect
+   * - 开启/关闭：setDatasourceEnable
+   * - 数据点变化：updateConnectDataPoints
+   * 删除数据源（deleteDatasource）会自动断开，因为数据源已不存在，连接不能保留。
+   */
+  addOrUpdateDatasource(datasource: Datasource, broadcast = true): Datasource {
     if (datasource.collaborator) {
       this.collaborate = true;
     } else {
       this.data.datasources = this.data.datasources || [];
-
-      if (datasource.id) {
-        const ds = this.data.datasources.find((d) => d.id === datasource.id);
-        if (ds) {
-          Object.assign(ds, datasource);
-          datasource = ds;
-        } else {
-          this.data.datasources.push(datasource);
-        }
-      } else {
+      if (!datasource.id) {
         datasource.id = s8();
         datasource.key = datasource.id;
+      }
+      const index = this.data.datasources.findIndex((d) => d.id === datasource.id);
+      if (index > -1) {
+        this.data.datasources[index] = datasource;
+      } else {
         this.data.datasources.push(datasource);
       }
     }
-    if (datasource.enable === false) {
-      this.stopConnect(datasource.id);
-    } else if (datasource.type === 'SQL') {
-      // 画布配置可能包含 Vue Proxy，发送纯数据快照，避免 DataCloneError。
-      this.utilityWorker.postMessage({
-        action: WorkerMessage.AddOrUpdateConnect,
-        datasource: JSON.parse(JSON.stringify(datasource)),
-      });
-    }
+    this.broadcastDatasource(datasource, broadcast);
+    return datasource;
+  }
 
+  // 开启或关闭数据源：更新 enable 标记，并立即建立或断开连接
+  setDatasourceEnable(id: string, enable: boolean, broadcast = true) {
+    const datasource = this.data.datasources?.find((d) => d.id === id);
+    if (!datasource) return;
+    datasource.enable = enable;
+    this.broadcastDatasource(datasource, broadcast);
+    if (enable) {
+      this.startConnect(id);
+    } else {
+      this.stopConnect(id);
+    }
+  }
+
+  // 协作模式下把数据源变更广播给其他协作者
+  private broadcastDatasource(datasource: Datasource, broadcast: boolean) {
     if (broadcast && this.collaborate && !datasource.collaborator) {
       this.utilityWorker.postMessage({
         action: WorkerMessage.Patch,
@@ -2029,15 +2042,38 @@ export class Meta2d extends HTMLElement {
     }
   }
 
-  // 连接统一在打开图纸时建立。保留此方法以兼容旧调用，但不在运行期间创建连接。
+  // 按数据源当前配置（重新）建立连接：先断开旧连接再连接；已关闭或按需连接的只断开。
   startConnect(id: string) {
-    void id;
+    const datasource = this.data.datasources?.find((d) => d.id === id);
+    if (!datasource || datasource.collaborator) return;
+    // 画布配置可能包含 Vue Proxy，发送纯数据快照，避免 DataCloneError。
+    this.utilityWorker.postMessage({
+      action: WorkerMessage.AddOrUpdateConnect,
+      datasource: JSON.parse(JSON.stringify(datasource)),
+      bindings: this.getBindings(),
+      vars: this.getCommunicationVars(),
+    });
+  }
+
+  // 数据点变化后同步到通信连接。IOT 按数据点订阅需重连，其他类型原地更新数据点即可。
+  updateConnectDataPoints(id: string) {
+    const datasource = this.data.datasources?.find((d) => d.id === id);
+    if (!datasource) return;
+    if (datasource.type === 'IOT') {
+      this.startConnect(id);
+      return;
+    }
+    this.utilityWorker.postMessage({
+      action: WorkerMessage.AddOrUpdateDataPoint,
+      id,
+      dataPoints: JSON.parse(JSON.stringify(datasource.dataPoints || [])),
+    });
   }
 
   // 断开数据源连接。如果id为空，表示断开所有连接
   stopConnect(id?: string) {
     if (id) {
-      const datasource = this.data.datasources.find((d) => d.id === id);
+      const datasource = this.data.datasources?.find((d) => d.id === id);
       if (datasource?.collaborator) {
         this.collaborate = false;
       }
@@ -2058,8 +2094,10 @@ export class Meta2d extends HTMLElement {
     this.utilityWorker.postMessage({ action: WorkerMessage.SendData, id, dataPoints });
   }
 
-  addOrUpdateDataPoint(id: string, dataPoint: DataPoint) {
-    const datasource = this.data.datasources.find((d) => d.id === id);
+  // 添加或更新数据源根层级的数据点（嵌套分组/设备请整体修改后调用 addOrUpdateDatasource + updateConnectDataPoints），
+  // 同步到通信连接并广播给协作者。
+  addOrUpdateDataPoint(id: string, dataPoint: DataPoint, broadcast = true) {
+    const datasource = this.data.datasources?.find((d) => d.id === id);
     if (!datasource) {
       return;
     }
@@ -2073,10 +2111,13 @@ export class Meta2d extends HTMLElement {
     } else {
       datasource.dataPoints.push(dataPoint);
     }
+    this.broadcastDatasource(datasource, broadcast);
+    this.updateConnectDataPoints(id);
   }
 
-  deleteDataPoints(id: string, keys: string[]) {
-    const datasource = this.data.datasources.find((d) => d.id === id);
+  // 删除数据源根层级的数据点，同步到通信连接并广播给协作者
+  deleteDataPoints(id: string, keys: string[], broadcast = true) {
+    const datasource = this.data.datasources?.find((d) => d.id === id);
     if (!datasource || !datasource.dataPoints) {
       return;
     }
@@ -2084,6 +2125,8 @@ export class Meta2d extends HTMLElement {
     datasource.dataPoints = datasource.dataPoints.filter((d) => {
       return !keys.includes(d.key);
     });
+    this.broadcastDatasource(datasource, broadcast);
+    this.updateConnectDataPoints(id);
   }
 
   getData() {
