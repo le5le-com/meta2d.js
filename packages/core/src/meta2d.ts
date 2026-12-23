@@ -402,6 +402,14 @@ export class Meta2d extends HTMLElement {
   /** hover worker 已拿到（或正在拿）的拖拽预览图尺寸，按 URL；非 SVG 为 Infinity（loadDragImages） */
   hoverImageSizes = new Map<string, number>();
   guideLines: GuideLine[] = [];
+  /** 鼠标移入标尺时的实时刻度线 */
+  ruleHoverLine?: GuideLine;
+  /** 正在拖动的参考线：moved 是否已移动，fromRule 是否从标尺区域开始拖动 */
+  draggingGuideLine?: { line: GuideLine; moved: boolean; fromRule: boolean };
+  /** 鼠标是否悬停在参考线上（用于设置 / 恢复光标） */
+  guideLineCursor = false;
+  /** 上次同步给标尺的选中区域，用于去重 */
+  ruleActiveRectKey = '';
   lastMagnifierCall = 0;
 
   clientRect: DOMRect;
@@ -1486,7 +1494,9 @@ export class Meta2d extends HTMLElement {
     this.hoverBoundary = undefined;
     this.activeBoundary = undefined;
     this.activePens = [];
+    this.syncRuleActiveRect();
     this.guideLines = [];
+    this.draggingGuideLine = undefined;
     this.imageStates = {};
     this.gifPlayerImages.clear();
     this.gifLoadingPens.clear();
@@ -2348,6 +2358,8 @@ export class Meta2d extends HTMLElement {
       action: WorkerMessage.Option,
       options: o,
     });
+    // 开关标尺区域高亮时补发当前选中区域
+    o.rule && this.syncRuleActiveRect();
 
     if (o.anchorMode & AnchorMode.Drawline) {
       this.topElement.style.cursor = `crosshair`;
@@ -4537,8 +4549,23 @@ export class Meta2d extends HTMLElement {
     this.calcWorker.postMessage({
       action: WorkerMessage.Active,
     });
+    this.syncRuleActiveRect();
 
     this.emitter.emit('active', this.activePens);
+  }
+
+  /**
+   * 把选中区域同步给标尺（utility worker），用于标尺区域高亮。
+   * 只有开启区域高亮且区域发生变化时才发送消息。
+   */
+  syncRuleActiveRect() {
+    const rule = this.options.rule;
+    const b = this.activePens.length ? this.activeBoundary : undefined;
+    const activeRect = rule?.enable && rule.areaEnable && b ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+    const key = activeRect ? `${activeRect.x},${activeRect.y},${activeRect.width},${activeRect.height}` : '';
+    if (key === this.ruleActiveRectKey) return;
+    this.ruleActiveRectKey = key;
+    this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, activeRect });
   }
 
   /**

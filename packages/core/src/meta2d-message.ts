@@ -843,6 +843,7 @@ function onActive(this: Meta2d, e: MessageEvent) {
   }
 
   this.interactionStateMachine.state = InteractionMode.None;
+  this.syncRuleActiveRect();
 
   if (e.data.boundary && !e.data.update) {
     if (this.options.mode === Mode.Run) {

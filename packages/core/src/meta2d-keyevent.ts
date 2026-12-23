@@ -1,7 +1,7 @@
 import { WorkerMessage, AlignType, AnchorMode, FitViewOrigin, Mode, InteractionMode } from './types';
 import { KeyEventPen } from './const/keyEvent';
 import { Meta2d } from './meta2d';
-import { scaleCanvas, resizePens } from './meta2d-mouse';
+import { scaleCanvas, resizePens, deleteActiveGuideLine } from './meta2d-mouse';
 import {
   getBlock,
   HandleType,
@@ -459,6 +459,10 @@ function removeHandle(this: Meta2d, e: KeyboardEvent) {
 }
 
 async function del(this: Meta2d) {
+  // 有选中的参考线时优先删除参考线
+  if (deleteActiveGuideLine.call(this)) {
+    return;
+  }
   if (!this.activePens.length) {
     return;
   }

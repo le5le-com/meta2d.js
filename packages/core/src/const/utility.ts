@@ -2,7 +2,11 @@ import { RuleConfig, RuleStyle } from '../types';
 
 export const RuleTextCorlor = '#555'; // 标尺刻度文字颜色
 export const RuleLineColor = '#aaa'; // 标尺刻度线颜色
-export const GuideLineColor = '#f00'; // 辅助线颜色
+export const GuideLineColor = '#ED4F2F80'; // 鼠标移入标尺的实时刻度线、已添加参考线的颜色
+export const GuideLineHoverColor = '#ED4F2F'; // 鼠标移入参考线、未选中直接拖动时的颜色
+export const GuideLineActiveColor = '#4583ff'; // 参考线选中、选中后拖动时的颜色
+export const RuleHoverTextColor = '#FF8870'; // 实时刻度线的刻度值文字颜色
+export const RuleAreaColor = '#4583ff33'; // 标尺区域高亮颜色
 
 export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
   [RuleStyle.Simple]: {
@@ -18,10 +22,11 @@ export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
     textTop: 2,
   },
   [RuleStyle.Adaptive]: {
-    ruleSize: 24,
-    minorStartPos: 18,
-    minorEndPos: 24,
-    textTop: 2,
+    ruleSize: 20,
+    minorStartPos: 14,
+    minorEndPos: 20,
+    textTop: 4,
+    lineWidth: 1.5,
   },
 };
 

@@ -10,4 +10,5 @@ export interface RuleConfig {
   minorStartPos: number;
   minorEndPos: number;
   textTop: number;
+  lineWidth?: number; // 刻度线宽度（逻辑像素），不设置时为 1 物理像素
 }

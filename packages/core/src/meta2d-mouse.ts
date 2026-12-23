@@ -1,6 +1,6 @@
 import { probe } from './perf/probe';
-import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode } from './types';
-import { RuleStyleConfigs, RuleGapConfigs, VALID_TRANSITIONS } from './const';
+import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode, GuideLine } from './types';
+import { RuleStyleConfigs, VALID_TRANSITIONS } from './const';
 import { Meta2d } from './meta2d';
 import { translatePens } from './meta2d-keyevent';
 import { loadDragImages } from './meta2d-message';
@@ -241,6 +241,11 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
 
   // 3. 添加/删除锚点。
   if (handleEditAnchorDown.call(this)) {
+    return;
+  }
+
+  // 3.5 抓取参考线拖动（优先于图元）
+  if (handleGuidelineDragStart.call(this, e)) {
     return;
   }
 
@@ -875,27 +880,52 @@ function isAncestor(penMap: Map<string, Pen>, ancestor: Pen, pen: Pen): boolean 
 /**
  * 处理参考线
  */
-function handleGuidelineMouseDown(this: Meta2d): void {
+/**
+ * 根据鼠标位置计算标尺上的刻度线（按步进吸附），不在标尺区域内返回 undefined
+ * 横向标尺对应竖直线（isVertical = true），纵向标尺对应水平线
+ */
+function getRuleLine(this: Meta2d, pt: Point & { offsetX?: number; offsetY?: number }): GuideLine | undefined {
   const rule = this.options.rule;
-  if (!rule?.enable) {
-    return;
-  }
-  if (!this.mousedown) return;
+  if (!rule?.enable) return;
 
   const ruleSize = RuleStyleConfigs[rule.style || RuleStyle.Simple].ruleSize;
-  let pos = null;
-  let isVertical = null;
-  if (this.mousedown.offsetX > ruleSize && this.mousedown.offsetY <= ruleSize) {
-    pos = this.mousedown.x;
-    isVertical = true;
-  } else if (this.mousedown.offsetY > ruleSize && this.mousedown.offsetX <= ruleSize) {
-    pos = this.mousedown.y;
-    isVertical = false;
+  const step = getRuleLineStep(this.data.scale || 1);
+  if (pt.offsetX > ruleSize && pt.offsetY <= ruleSize) {
+    return { pos: Math.round(pt.x / step) * step, isVertical: true };
   }
+  if (pt.offsetY > ruleSize && pt.offsetX <= ruleSize) {
+    return { pos: Math.round(pt.y / step) * step, isVertical: false };
+  }
+}
 
-  if (pos) {
-    const ruleGap = RuleGapConfigs.normal.minorInterval;
-    pos = Math.round(pos / ruleGap) * ruleGap;
+/** 刻度线步进对应的最小屏幕间距（px） */
+const RULE_LINE_MIN_GAP = 2;
+
+/**
+ * 根据缩放计算刻度线步进：取 1、2、5 × 10^n 中满足「步进 × 缩放 ≥ 最小屏幕间距」的最小整数
+ * 例：缩放 1 → 2，缩放 0.5 → 5，缩放 0.1 → 20，放大时最小为 1
+ */
+function getRuleLineStep(scale: number): number {
+  const minStep = RULE_LINE_MIN_GAP / scale;
+  if (minStep <= 1) return 1;
+  const unit = 10 ** Math.floor(Math.log10(minStep));
+  return [1, 2, 5, 10].find((factor) => factor * unit >= minStep) * unit;
+}
+
+/** 鼠标移入标尺时实时显示刻度线，位置变化时才通知 worker 重绘 */
+function updateRuleHoverLine(this: Meta2d, line?: GuideLine) {
+  const last = this.ruleHoverLine;
+  if (last?.pos === line?.pos && last?.isVertical === line?.isVertical) return;
+  this.ruleHoverLine = line;
+  this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, hoverLine: line });
+}
+
+function handleGuidelineMouseDown(this: Meta2d): void {
+  if (!this.mousedown) return;
+
+  const line = getRuleLine.call(this, this.mousedown);
+  if (line) {
+    const { pos, isVertical } = line;
     const index = this.guideLines.findIndex((item) => item.pos === pos && item.isVertical === isVertical);
     if (index >= 0) {
       this.guideLines.splice(index, 1);
@@ -907,6 +937,133 @@ function handleGuidelineMouseDown(this: Meta2d): void {
       guideLines: this.guideLines,
     });
   }
+}
+
+/** 参考线抓取的屏幕距离容差（px） */
+const GUIDELINE_HIT_GAP = 4;
+
+/** 鼠标是否在标尺区域内（任意一条标尺） */
+function inRuleArea(this: Meta2d, pt: { offsetX?: number; offsetY?: number }): boolean {
+  const rule = this.options.rule;
+  const ruleSize = RuleStyleConfigs[rule?.style || RuleStyle.Simple].ruleSize;
+  return pt.offsetX <= ruleSize || pt.offsetY <= ruleSize;
+}
+
+/**
+ * 命中测试：返回鼠标附近的参考线
+ * - canvas 模式：画布任意位置靠近参考线即可命中
+ * - rule 模式：仅在参考线所属的标尺上命中（竖线在横向标尺，横线在纵向标尺）
+ */
+function hitGuideLine(this: Meta2d, pt: Point & { offsetX?: number; offsetY?: number }): GuideLine | undefined {
+  const rule = this.options.rule;
+  if (!rule?.enable || this.options.mode !== Mode.Edit || !this.guideLines.length) return;
+
+  const ruleSize = RuleStyleConfigs[rule.style || RuleStyle.Simple].ruleSize;
+  const onlyRule = rule.guidelineDragMode === 'rule';
+  const scale = this.data.scale || 1;
+  let hit: GuideLine;
+  let minGap = GUIDELINE_HIT_GAP;
+  for (const line of this.guideLines) {
+    if (onlyRule) {
+      const onOwnRule = line.isVertical
+        ? pt.offsetY <= ruleSize && pt.offsetX > ruleSize
+        : pt.offsetX <= ruleSize && pt.offsetY > ruleSize;
+      if (!onOwnRule) continue;
+    }
+    const gap = Math.abs(line.pos - (line.isVertical ? pt.x : pt.y)) * scale;
+    if (gap <= minGap) {
+      minGap = gap;
+      hit = line;
+    }
+  }
+  return hit;
+}
+
+/** 设置参考线的选中（active）或悬停（hover）状态，只有 target 为 true，其余清除；有变化时重绘 */
+function markGuideLine(this: Meta2d, key: 'active' | 'hover', target?: GuideLine): boolean {
+  let changed = false;
+  for (const line of this.guideLines) {
+    const value = line === target;
+    if (!!line[key] !== value) {
+      line[key] = value;
+      changed = true;
+    }
+  }
+  changed && this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLines });
+  return changed;
+}
+
+/** 鼠标按下：命中参考线则进入拖动，否则取消参考线选中。返回 true 表示已处理，不再继续后续交互 */
+function handleGuidelineDragStart(this: Meta2d, e: MouseEvent): boolean {
+  const line = e.button === 0 && e.target === this.topElement ? hitGuideLine.call(this, this.mousedown) : undefined;
+  if (!line) {
+    markGuideLine.call(this, 'active');
+    return false;
+  }
+  this.draggingGuideLine = { line, moved: false, fromRule: inRuleArea.call(this, this.mousedown) };
+  // 按下时不选中：已选中的拖动保持选中色，未选中的拖动显示悬停色；点击未移动时在松手后选中
+  !line.active && markGuideLine.call(this, 'active');
+  markGuideLine.call(this, 'hover', line);
+  return true;
+}
+
+/** 拖动中：按缩放步进更新参考线位置 */
+function handleGuidelineDragMove(this: Meta2d, pos: Point) {
+  const { line } = this.draggingGuideLine;
+  const step = getRuleLineStep(this.data.scale || 1);
+  const next = Math.round((line.isVertical ? pos.x : pos.y) / step) * step;
+  if (next === line.pos) return;
+  line.pos = next;
+  this.draggingGuideLine.moved = true;
+  this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLines });
+}
+
+/**
+ * 拖动结束，以下情况删除参考线：
+ * 1. 标尺上点击参考线且未移动（保持原来的点击切换行为）
+ * 2. 从画布开始拖动，在标尺区域内松手（拖回标尺）
+ * 3. 参考线被拖到垂直方向的标尺内（竖线进入左侧标尺 / 横线进入顶部标尺）
+ */
+function handleGuidelineDragEnd(this: Meta2d, e: MouseEvent) {
+  const { line, moved, fromRule } = this.draggingGuideLine;
+  this.draggingGuideLine = undefined;
+
+  const rule = this.options.rule;
+  const ruleSize = RuleStyleConfigs[rule?.style || RuleStyle.Simple].ruleSize;
+  const scale = this.data.scale || 1;
+  const screenPos = line.pos * scale + (line.isVertical ? this.data.x : this.data.y);
+  // 松手时 target 可能是 DOM 图元，offsetX/Y 不可靠，按顶层元素位置换算
+  const rect = this.topElement.getBoundingClientRect();
+  const upInRule = inRuleArea.call(this, { offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top });
+  const remove =
+    (!moved && fromRule) || (moved && !fromRule && upInRule) || (moved && screenPos <= ruleSize);
+  if (remove) {
+    this.guideLines = this.guideLines.filter((item) => item !== line);
+    this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLines });
+  } else if (!moved) {
+    // 画布上点击参考线且未移动：选中
+    markGuideLine.call(this, 'active', line);
+  }
+}
+
+/** 悬停到参考线上时切换为调整光标并显示悬停色，离开后恢复 */
+function updateGuidelineCursor(this: Meta2d, line?: GuideLine) {
+  markGuideLine.call(this, 'hover', line);
+  if (line) {
+    this.topElement.style.cursor = line.isVertical ? 'col-resize' : 'row-resize';
+    this.guideLineCursor = true;
+  } else if (this.guideLineCursor) {
+    this.topElement.style.cursor = 'default';
+    this.guideLineCursor = false;
+  }
+}
+
+/** 删除选中的参考线（Delete / Backspace），返回是否删除 */
+export function deleteActiveGuideLine(this: Meta2d): boolean {
+  if (!this.guideLines.some((line) => line.active)) return false;
+  this.guideLines = this.guideLines.filter((line) => !line.active);
+  this.utilityWorker.postMessage({ action: WorkerMessage.RenderGuidelines, guideLines: this.guideLines });
+  return true;
 }
 
 export function handleClick(this: Meta2d, e: MouseEvent) {
@@ -1070,6 +1227,26 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   // 同时保存画布坐标和屏幕坐标，放大镜截图需要使用未经过画布变换的屏幕坐标。
   this.mousePos.offsetX = e.offsetX;
   this.mousePos.offsetY = e.offsetY;
+
+  // 拖动参考线中，不处理其他交互
+  if (this.draggingGuideLine) {
+    if (e.buttons & 1) {
+      handleGuidelineDragMove.call(this, pos);
+    } else {
+      // 在画布外松开左键时收不到 mouseup，回到画布后按松手处理
+      handleGuidelineDragEnd.call(this, e);
+      this.mousedown = undefined;
+    }
+    return;
+  }
+
+  // 悬停在已有参考线上时显示调整光标，并隐藏实时刻度线（此时点击为抓取而不是新增）
+  const onTop = e.target === this.topElement && !e.buttons;
+  const hoverGuideLine = onTop ? hitGuideLine.call(this, pos) : undefined;
+  updateGuidelineCursor.call(this, hoverGuideLine);
+
+  // 标尺实时刻度线：仅在画布顶层元素上且未按下鼠标时显示（offsetX/Y 只有相对顶层元素才准确）
+  updateRuleHoverLine.call(this, onTop && !hoverGuideLine ? getRuleLine.call(this, pos) : undefined);
 
   switch (this.interactionStateMachine.state) {
     case InteractionMode.DrawingLineReady:
@@ -1336,6 +1513,13 @@ function handleCanvasModeMove(this: Meta2d): void {
 export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   e.preventDefault();
 
+  // 参考线拖动结束
+  if (this.draggingGuideLine) {
+    handleGuidelineDragEnd.call(this, e);
+    this.mousedown = undefined;
+    return;
+  }
+
   // 松手前把挂起的平移落地。mousedown 一清空，abs 模式就算不出位移了（见 flushTranslate），
   // 不冲刷的话拖拽的最后一帧位移会被丢掉。
   flushTranslate.call(this);
@@ -1571,6 +1755,9 @@ function handleAddCachesClick(this: Meta2d, point: Point): void {
 export function handleMouseLeave(this: Meta2d, e: MouseEvent): void {
   // 移出后从同一像素移回来，第一个 mousemove 不能被当成重复事件跳过（见 handleMouseMove）
   this.lastMove = undefined;
+  updateRuleHoverLine.call(this, undefined);
+  // 拖动参考线时保留调整光标
+  !this.draggingGuideLine && updateGuidelineCursor.call(this, undefined);
 }
 
 export function handleWheel(this: Meta2d, e: WheelEvent): void {

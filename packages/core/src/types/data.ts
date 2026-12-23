@@ -191,6 +191,8 @@ export interface SubscribeConfig extends HttpConfig {
 export interface GuideLine {
   pos: number;
   isVertical: boolean;
+  active?: boolean; // 是否为选中状态（选中后可按 Delete 删除）
+  hover?: boolean; // 鼠标是否悬停在参考线上（含未选中时直接拖动）
 }
 
 /** Hover 线程绘制协作操作者标识所需的最小指针数据。 */

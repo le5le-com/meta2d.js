@@ -1,4 +1,4 @@
-import { Meta2dData, Options, WorkerMessage } from '../../types';
+import { GuideLine, Meta2dData, Options, WorkerMessage } from '../../types';
 import { deepClone } from '../../utils';
 import { renderBackground, setBackgroundCtx } from './background';
 import {
@@ -16,7 +16,7 @@ import {
 } from './communications';
 import { setMockData, stopMock } from './communications/mock';
 import { onFetchImage } from './image';
-import { renderRule, setRuleCtx } from './rule';
+import { renderRule, RuleArea, setRuleCtx } from './rule';
 import { onCollaborateSeq, onJoinRoom, onLeaveRoom, onPatch } from './collaborate';
 import { onIotVars } from './communications/iot';
 import { onSqlVars } from './communications/sql';
@@ -24,6 +24,9 @@ import { onSqlVars } from './communications/sql';
 let options: Options = {};
 let data: Meta2dData = { x: 0, y: 0, scale: 1 };
 let guideLines: any[] = [];
+// 标尺上的实时刻度线与选中区域（主线程通过 RenderGuidelines 同步）
+let hoverLine: GuideLine | undefined;
+let activeRect: RuleArea | undefined;
 
 let dpr = 1;
 let width: number;
@@ -91,7 +94,7 @@ function onResize(e: MessageEvent) {
   setBackgroundCtx(bgCtx, dpr, width, height);
   setRuleCtx(ruleCtx, dpr, width, height);
   renderBackground(options, data);
-  renderRule(options, data, guideLines);
+  renderRule(options, data, guideLines, hoverLine, activeRect);
 }
 
 function onOption(e: MessageEvent) {
@@ -101,7 +104,7 @@ function onOption(e: MessageEvent) {
   setVarMap(e.data.vars);
 
   renderBackground(options, data);
-  renderRule(options, data, guideLines);
+  renderRule(options, data, guideLines, hoverLine, activeRect);
 
   if (e.data.data && 'messageNormalizer' in e.data.data) {
     setMessageNormalizer(e.data.data.messageNormalizer);
@@ -114,8 +117,10 @@ function onOption(e: MessageEvent) {
 }
 
 function onRenderGuidelines(e: MessageEvent) {
-  guideLines = e.data.guideLines;
-  renderRule(options, data, guideLines);
+  e.data.guideLines && (guideLines = e.data.guideLines);
+  'hoverLine' in e.data && (hoverLine = e.data.hoverLine);
+  'activeRect' in e.data && (activeRect = e.data.activeRect);
+  renderRule(options, data, guideLines, hoverLine, activeRect);
 }
 
 async function onDestory(e: MessageEvent) {
