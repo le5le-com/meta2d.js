@@ -1637,6 +1637,8 @@ export class Meta2d extends HTMLElement {
         // 仅把模拟所需字段传入 utility worker，避免传递完整图元中的运行时对象。
         pens: this.getMockPens(),
       },
+      // 主题会补齐标尺颜色，需同步给 worker，避免与主线程配置不一致
+      options: { rule: this.options.rule },
       guideLines: this.guideLines,
     });
 

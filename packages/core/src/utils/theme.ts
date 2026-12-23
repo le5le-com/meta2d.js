@@ -319,12 +319,6 @@ class ThemeManager {
     meta2d.options.background = theme.background;
     meta2d.options.color = theme.color;
     meta2d.options.textColor = theme.color;
-    meta2d.options.rule = {
-      ...meta2d.options.rule,
-      color: theme.ruleColor,
-      background: theme.ruleOptions.background,
-      textColor: theme.ruleOptions.textColor,
-    };
     this.ensureStyle(meta2d);
     state.styleElement.textContent = themeToStyleText(theme);
     this.updateElementBackground(meta2d);
