@@ -233,6 +233,146 @@ function setChartElementScale(element: HTMLDivElement, scale: number): void {
   element.style.transform = normalizedScale === 1 ? 'none' : `scale(${normalizedScale})`;
 }
 
+/*
+ * 画布放大清晰度优化：
+ * 图表按逻辑尺寸渲染，再由 CSS transform 放大，位图被拉伸会导致文字模糊。
+ * 缩放过程中仍只改 transform 保证流畅；缩放停止后把渲染倍率提高到「屏幕 dpr × 画布缩放」，
+ * 使 canvas 像素与屏幕物理像素一致。
+ * 性能控制：① 倍率上限 + 单图层像素总量上限；② 缩放 ≤ 1 时保持原生 dpr；
+ * ③ 倍率变化很小时跳过重绘；④ 防抖后分帧逐个重绘，避免多个图表同帧集中重绘。
+ */
+
+/** 渲染倍率上限，避免极端放大时 canvas 过大。 */
+const MAX_RENDER_DPR = 4;
+/** 单个图层允许的最大像素数（约 800 万），低于 Safari 约 1677 万的 canvas 面积上限，超出会白屏。 */
+const MAX_LAYER_PIXELS = 8_000_000;
+/** 新旧倍率相对变化小于该比例时跳过重绘。 */
+const DPR_CHANGE_THRESHOLD = 0.1;
+/** 缩放停止后延迟多久再提高分辨率（毫秒）。 */
+const DPR_UPDATE_DELAY = 200;
+/** 每帧最多重绘的图表数量。 */
+const DPR_UPDATES_PER_FRAME = 4;
+
+/** zrender canvas 图层的内部结构（私有 API，仅声明用到的字段）。 */
+interface ZrLayerInternal {
+  dpr: number;
+  ctx?: CanvasRenderingContext2D & { dpr?: number };
+  resize(width: number, height: number): void;
+}
+
+/** zrender canvas 渲染器的内部结构（私有 API，仅声明用到的字段）。 */
+interface ZrPainterInternal {
+  dpr?: number;
+  getWidth(): number;
+  getHeight(): number;
+  eachBuiltinLayer?(cb: (layer: ZrLayerInternal) => void): void;
+  refresh(opts?: { paintAll?: boolean }): void;
+}
+
+interface PendingDprUpdate {
+  meta2d: Meta2d;
+  pen: EChartsPen;
+}
+
+/** 等待提高分辨率的图表，按实例去重。 */
+const pendingDprUpdates = new Map<EChartsType, PendingDprUpdate>();
+let dprTimer: ReturnType<typeof setTimeout> | undefined;
+let dprFrame: number | undefined;
+
+function getNativeDpr(): number {
+  return window.devicePixelRatio || 1;
+}
+
+/** 计算图表的目标渲染倍率。 */
+function getRenderDpr(pen: EChartsPen, scale: number): number {
+  const nativeDpr = getNativeDpr();
+  // 未放大时保持原生倍率，与优化前完全一致
+  if (!(scale > 1)) {
+    return nativeDpr;
+  }
+  // 按像素总量反推倍率上限：width × height × dpr² ≤ MAX_LAYER_PIXELS
+  const area = pen.width * pen.height;
+  const pixelLimitDpr = area > 0 ? Math.sqrt(MAX_LAYER_PIXELS / area) : MAX_RENDER_DPR;
+  const targetDpr = Math.min(nativeDpr * scale, MAX_RENDER_DPR, pixelLimitDpr);
+  // 不低于原生倍率，保证清晰度不差于优化前
+  return Math.max(nativeDpr, targetDpr);
+}
+
+/**
+ * 运行时修改 ECharts 渲染倍率并重绘。
+ * ECharts 公开 API 只能在 init 时设置 devicePixelRatio，这里直接修改 zrender 内部的 dpr，
+ * 以保留实例本身（initJs 绑定的事件、图例选择、dataZoom 等状态不丢失）。
+ * 注意：依赖 zrender 6.x 私有字段，升级 ECharts 大版本时需回归验证。
+ */
+function applyChartDpr(instance: EChartsType, dpr: number): void {
+  const painter = instance.getZr().painter as unknown as ZrPainterInternal;
+  // SVG 渲染器或内部结构不符时直接跳过
+  if (!painter?.dpr || typeof painter.eachBuiltinLayer !== 'function') {
+    return;
+  }
+  if (Math.abs(dpr - painter.dpr) / painter.dpr < DPR_CHANGE_THRESHOLD) {
+    return;
+  }
+
+  try {
+    // painter.dpr 决定后续新建图层的倍率
+    painter.dpr = dpr;
+    const width = painter.getWidth();
+    const height = painter.getHeight();
+    painter.eachBuiltinLayer((layer) => {
+      layer.dpr = dpr;
+      // ctx.dpr 被 zrender 绘制时用于设置变换矩阵和线宽等
+      if (layer.ctx) {
+        layer.ctx.dpr = dpr;
+      }
+      // painter.resize 在逻辑尺寸不变时会直接跳过，因此逐层重设 canvas 像素尺寸
+      layer.resize(width, height);
+    });
+    // 图层 canvas 尺寸重设后内容已被清空，需要全量重绘
+    painter.refresh({ paintAll: true });
+  } catch (error) {
+    console.warn('[meta2d:echarts] 更新图表渲染倍率失败。', { error });
+  }
+}
+
+/** 分帧处理待更新的图表，每帧最多处理 DPR_UPDATES_PER_FRAME 个。 */
+function flushDprUpdates(): void {
+  dprFrame = undefined;
+  let count = 0;
+  for (const [instance, { meta2d, pen }] of pendingDprUpdates) {
+    if (count >= DPR_UPDATES_PER_FRAME) {
+      break;
+    }
+    pendingDprUpdates.delete(instance);
+    // 图表已销毁或已被重建（如切换主题）时跳过
+    if (instance.isDisposed() || meta2d.componentInstanceMap.get(pen.id) !== instance) {
+      continue;
+    }
+    applyChartDpr(instance, getRenderDpr(pen, meta2d.data.scale || 1));
+    count++;
+  }
+  if (pendingDprUpdates.size) {
+    dprFrame = requestAnimationFrame(flushDprUpdates);
+  }
+}
+
+/** 登记图表的渲染倍率更新：防抖等待缩放停止后，再分帧执行。 */
+function scheduleDprUpdate(meta2d: Meta2d, pen: EChartsPen, instance: EChartsType): void {
+  pendingDprUpdates.set(instance, { meta2d, pen });
+  // 缩放仍在进行时，暂停正在进行的分帧任务，等缩放停止后按最新缩放值统一处理
+  if (dprFrame !== undefined) {
+    cancelAnimationFrame(dprFrame);
+    dprFrame = undefined;
+  }
+  if (dprTimer !== undefined) {
+    clearTimeout(dprTimer);
+  }
+  dprTimer = setTimeout(() => {
+    dprTimer = undefined;
+    flushDprUpdates();
+  }, DPR_UPDATE_DELAY);
+}
+
 export function create(this: Meta2d, pen: EChartsPen): HTMLElement | void {
   if (!pen.echarts) {
     return;
@@ -274,7 +414,10 @@ export function create(this: Meta2d, pen: EChartsPen): HTMLElement | void {
   } else {
     this.topElement.appendChild(div);
   }
-  const instance = echarts.init(chartElement, pen.echarts.theme);
+  // 初始化时直接按当前缩放设置渲染倍率，避免创建后再重绘一次
+  const instance = echarts.init(chartElement, pen.echarts.theme, {
+    devicePixelRatio: getRenderDpr(pen, scale),
+  });
 
   this.componentElementMap.set(pen.id, div);
   this.componentInstanceMap.set(pen.id, instance);
@@ -423,6 +566,8 @@ export function afterUpdate(this: Meta2d, pen: EChartsPen, values: any): void {
   }
   if (values.patchFlag & PatchFlag.Rect && instance) {
     instance.resize();
+    // 尺寸变化会影响像素总量上限，需要重新计算渲染倍率
+    scheduleDprUpdate(this, pen, instance);
   }
 }
 
@@ -430,7 +575,11 @@ export function scale(this: Meta2d, pen: EChartsPen, scale: number): void {
   const instance = this.componentInstanceMap.get(pen.id) as EChartsType | undefined;
   const chartElement = getChartElement(instance);
   if (chartElement) {
+    // 缩放过程中先用 transform 即时响应，清晰度在缩放停止后再提升
     setChartElementScale(chartElement, scale);
+  }
+  if (instance) {
+    scheduleDprUpdate(this, pen, instance);
   }
 }
 
@@ -452,7 +601,10 @@ export function changeTheme(this: Meta2d, pen: EChartsPen): void {
   }
 
   oldInstance?.dispose();
-  const instance = echarts.init(chartElement, theme);
+  // 重建实例时沿用当前缩放对应的渲染倍率
+  const instance = echarts.init(chartElement, theme, {
+    devicePixelRatio: getRenderDpr(pen, this.data.scale || 1),
+  });
   safeSetOption(instance, option);
   this.componentInstanceMap.set(pen.id, instance);
 }
@@ -482,6 +634,8 @@ export function destroy(this: Meta2d, pen: EChartsPen): void {
     const state = getChartState(instance);
     state.destroyed = true;
     state.geoPromise = undefined;
+    // 移出待更新队列，避免持有已销毁实例
+    pendingDprUpdates.delete(instance);
   }
   if (instance) {
     instance.dispose();
