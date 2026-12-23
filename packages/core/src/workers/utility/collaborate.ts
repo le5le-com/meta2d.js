@@ -341,6 +341,8 @@ let msgId = 0;
 let readonly = false;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let connectionGeneration = 0;
+// 主线程同步过来的最新协作序号；断线重连时替换 URL 中的 lastSeq，只拉取断线期间缺失的补丁
+let latestSeq: number | undefined;
 type CollaborateMessageStatus = 'pending' | 'failed';
 
 interface CollaborateMessage {
@@ -591,11 +593,18 @@ export function onJoinRoom(e: MessageEvent) {
   connectionGeneration += 1;
   const generation = connectionGeneration;
   readonly = e.data.readonly;
+  latestSeq = undefined;
 
   if (reconnectTimer !== undefined) {
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
   }
+  // 进入新房间时丢弃旧房间未确认的消息，避免连接建立后被补发到新房间
+  if (resendTimer !== undefined) {
+    clearTimeout(resendTimer);
+    resendTimer = undefined;
+  }
+  messageQueue.clear();
 
   if (client) {
     const previousClient = client;
@@ -613,6 +622,7 @@ export function onJoinRoom(e: MessageEvent) {
 export function onLeaveRoom() {
   // 递增代次，使旧连接上尚未触发的 onopen/onclose 及重连计时全部失效
   connectionGeneration += 1;
+  latestSeq = undefined;
 
   if (reconnectTimer !== undefined) {
     clearTimeout(reconnectTimer);
@@ -635,7 +645,11 @@ export function onLeaveRoom() {
 }
 
 function connectRoom(e: MessageEvent, generation: number) {
-  const { url } = e.data;
+  let url: string = e.data.url;
+  // 重连时用最新序号替换入房时的 lastSeq，否则服务端会重放已应用过的补丁（重复 add/remove）
+  if (latestSeq !== undefined) {
+    url = url.replace(/([?&]lastSeq=)[^&]*/, `$1${latestSeq}`);
+  }
   const socket = new WebSocket(url);
   client = socket;
 
@@ -651,6 +665,11 @@ function connectRoom(e: MessageEvent, generation: number) {
     // 旧连接或旧房间的事件不能影响当前连接。
     if (generation !== connectionGeneration || client !== socket) {
       return;
+    }
+
+    // 连接断开后，已发出但未确认的消息无法再收到回执，标记为失败，待重连成功后补发
+    for (const message of messageQueue.values()) {
+      message.status = 'failed';
     }
 
     if (maxReconnects && reconnects >= maxReconnects) {
@@ -677,24 +696,43 @@ function connectRoom(e: MessageEvent, generation: number) {
     if (generation !== connectionGeneration || client !== socket) {
       socket.onclose = null;
       socket.close();
+      return;
     }
+    // 连接成功后重连计数清零，使 maxReconnects 限制的是“连续”失败次数而非会话内累计次数
+    reconnects = 0;
+    // 连接（重连）成功后立即补发断线期间积压的消息
+    if (resendTimer !== undefined) {
+      clearTimeout(resendTimer);
+      resendTimer = undefined;
+    }
+    resendMessages();
   };
+}
+
+// 主线程应用协作数据后同步最新序号
+export function onCollaborateSeq(e: MessageEvent) {
+  if (typeof e.data.seq === 'number') {
+    latestSeq = e.data.seq;
+  }
 }
 
 // 发送多人协作数据
 export function onPatch(e: MessageEvent) {
-  if (!client || readonly || !e.data.patch || client.readyState !== WebSocket.OPEN) {
+  if (!client || readonly || !e.data.patch) {
     return;
   }
 
+  const isOpen = client.readyState === WebSocket.OPEN;
   const message: CollaborateMessage = {
     msgId: ++msgId,
-    status: 'pending',
+    // 断线/重连中先入队标记为失败，连接恢复后由 onopen 补发，避免修改被静默丢弃
+    status: isOpen ? 'pending' : 'failed',
     patch: e.data.patch,
   };
 
-  if (message.patch !== undefined) {
-    messageQueue.set(message.msgId, message);
+  messageQueue.set(message.msgId, message);
+  if (!isOpen) {
+    return;
   }
   client.send(
     JSON.stringify({
@@ -758,6 +796,10 @@ export function onCollaborateCallback(this: Meta2d, e: MessageEvent) {
     } else {
       // 多人协作实时数据
       this.data.saveSeq = data.seq;
+      // 同步给 utility worker，断线重连时以此作为 lastSeq
+      if (this.collaborate && typeof data.seq === 'number') {
+        this.utilityWorker.postMessage({ action: WorkerMessage.CollaborateSeq, seq: data.seq });
+      }
 
       // 多人协作历史数据
       if (data.msgs?.length) {

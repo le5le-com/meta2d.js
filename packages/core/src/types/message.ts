@@ -78,4 +78,6 @@ export enum WorkerMessage {
   DynamicComponentError,
   /** 主线程 ⇄ render：动态组件试渲染（离屏执行 setup / update / draw 收集错误） */
   DynamicComponentTest,
+  /** 主线程 → utility：同步最新协作序号，断线重连时作为 lastSeq，避免重放已应用的补丁 */
+  CollaborateSeq,
 }
