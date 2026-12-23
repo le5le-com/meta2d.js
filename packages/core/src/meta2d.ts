@@ -122,6 +122,7 @@ import {
   translatePen,
   translateRect,
   Padding,
+  formatPadding,
   PenCategory,
   ConnectLine,
   Animation,
@@ -2958,12 +2959,22 @@ export class Meta2d extends HTMLElement {
     return enabled;
   }
 
-  fitView(fitContent: boolean | number = true, padding: number = 0, origin: FitViewOrigin = FitViewOrigin.Center) {
+  /**
+   * 适应视图
+   * @param fitContent true 完整显示（取小比例）；false 铺满（取大比例）；number 指定缩放比例
+   * @param padding 屏幕像素留白，同 CSS：number | string | [上, 右, 下, 左]
+   * @param origin 对齐方式：居中 / 左上角
+   */
+  fitView(fitContent: boolean | number = true, padding: Padding = 0, origin: FitViewOrigin = FitViewOrigin.Center) {
     const canvasWidth = this.renderCanvas.clientWidth;
     const canvasHeight = this.renderCanvas.clientHeight;
     if (canvasWidth <= 0 || canvasHeight <= 0) {
       return;
     }
+    const [top, right, bottom, left] = formatPadding(padding).map((v) => v || 0);
+    // 扣除留白后的可用显示区域（屏幕像素）
+    const viewWidth = Math.max(canvasWidth - left - right, 1);
+    const viewHeight = Math.max(canvasHeight - top - bottom, 1);
 
     let contentLogicalWidth: number = this.data.width;
     let contentLogicalHeight: number = this.data.height;
@@ -3003,19 +3014,19 @@ export class Meta2d extends HTMLElement {
 
     let contentCenterLogicalX = contentLogicalX + contentLogicalWidth / 2;
     let contentCenterLogicalY = contentLogicalY + contentLogicalHeight / 2;
-    let screenCenterLogicalX = (canvasWidth / 2 - this.data.x) / this.data.scale;
-    let screenCenterLogicalY = (canvasHeight / 2 - this.data.y) / this.data.scale;
-    let scaleAnchorX = canvasWidth / 2 + this.clientRect.left;
-    let scaleAnchorY = canvasHeight / 2 + this.clientRect.top;
-
+    // 对齐锚点（相对画布的屏幕坐标）：居中时为可用区域中心，左对齐时为可用区域左上角
+    let anchorX = left + viewWidth / 2;
+    let anchorY = top + viewHeight / 2;
     if (origin === FitViewOrigin.Left) {
       contentCenterLogicalX = contentLogicalX;
       contentCenterLogicalY = contentLogicalY;
-      screenCenterLogicalX = (padding - this.data.x) / this.data.scale;
-      screenCenterLogicalY = (padding - this.data.y) / this.data.scale;
-      scaleAnchorX = this.clientRect.left + padding;
-      scaleAnchorY = this.clientRect.top + padding;
+      anchorX = left;
+      anchorY = top;
     }
+    const screenCenterLogicalX = (anchorX - this.data.x) / this.data.scale;
+    const screenCenterLogicalY = (anchorY - this.data.y) / this.data.scale;
+    const scaleAnchorX = anchorX + this.clientRect.left;
+    const scaleAnchorY = anchorY + this.clientRect.top;
 
     const dxLogical = screenCenterLogicalX - contentCenterLogicalX;
     const dyLogical = screenCenterLogicalY - contentCenterLogicalY;
@@ -3027,10 +3038,8 @@ export class Meta2d extends HTMLElement {
 
     let scale = fitContent;
     if (typeof fitContent === 'boolean') {
-      contentLogicalWidth += padding * 2;
-      contentLogicalHeight += padding * 2;
-      const scaleX = canvasWidth / contentLogicalWidth;
-      const scaleY = canvasHeight / contentLogicalHeight;
+      const scaleX = viewWidth / contentLogicalWidth;
+      const scaleY = viewHeight / contentLogicalHeight;
       scale = fitContent ? Math.min(scaleX, scaleY) : Math.max(scaleX, scaleY);
     }
 

@@ -30,7 +30,7 @@ export interface VectorRenderTarget {
   open(data?: any): void;
   addVectors(vectors: Record<string, VectorGeom>, broadcast?: boolean): void;
   addPens(pens: any[], mode?: number, parentId?: string): Promise<any>;
-  fitView?(fitContent?: boolean | number, padding?: number): void;
+  fitView?(fitContent?: boolean | number, padding?: number | string | number[]): void;
   setPageConfig?(data: { background?: string }, broadcast?: boolean): void;
   renderCanvas?: { clientWidth: number; clientHeight: number };
   clientWidth?: number;
