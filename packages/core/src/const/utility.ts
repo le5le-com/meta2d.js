@@ -30,7 +30,7 @@ export const RuleStyleConfigs: Record<RuleStyle, RuleConfig> = {
   },
 };
 
-export const GridColor = '#e7e7e7'; // 网格颜色
+export const GridColor = '#262D3A'; // 网格颜色
 
 export const MIN_SCALE_THRESHOLD = 0.3;
 
