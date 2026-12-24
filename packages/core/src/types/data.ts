@@ -35,6 +35,8 @@ export interface Meta2dData {
   dynamicComponents?: Record<string, DynamicComponentDef>;
 
   layoutBoxs?: Layout[];
+  // 仅运行时：fillView 扩展后的背景绘制范围（逻辑坐标），只发给 utility worker，不保存
+  fillRect?: { x: number; y: number; width: number; height: number };
   template?: string; //模版id
   theme?: string; //主题
 

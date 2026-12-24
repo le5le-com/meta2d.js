@@ -28,6 +28,19 @@ export interface FlexItem {
   alignSelf?: 'auto' | 'start' | 'end' | 'center' | 'stretch'; // 覆盖容器的 align，默认 auto
 }
 
+// 容器自适应设置：预览时屏幕比例与设计稿不同，按此分配多出来的空间（仅顶层容器生效）
+export interface PenFit {
+  left?: boolean; // 贴左
+  right?: boolean; // 贴右（同时开左、右 = 水平拉伸）
+  top?: boolean; // 贴上
+  bottom?: boolean; // 贴下（同时开上、下 = 垂直拉伸）
+  // 贴边后再向内偏移：绝对值小于 1 按扩展后画布尺寸的比例计算，否则按逻辑像素计算
+  leftOffset?: number;
+  rightOffset?: number;
+  topOffset?: number;
+  bottomOffset?: number;
+}
+
 // SetValue 方法参数类型
 export type IValue = { id?: string; tag?: string; [key: string]: any };
 

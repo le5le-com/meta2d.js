@@ -31,7 +31,13 @@ export async function renderBackground(options: Options, data: Meta2dData) {
   let pageWidth = width;
   let pageHeight = height;
 
-  if (data.width && data.height) {
+  if (data.fillRect) {
+    // fillView 自适应铺满：背景画到对称扩展后的范围
+    x = data.x + data.fillRect.x * data.scale;
+    y = data.y + data.fillRect.y * data.scale;
+    pageWidth = data.fillRect.width * data.scale;
+    pageHeight = data.fillRect.height * data.scale;
+  } else if (data.width && data.height) {
     x = data.x;
     y = data.y;
     pageWidth = data.width * data.scale;
@@ -44,7 +50,11 @@ export async function renderBackground(options: Options, data: Meta2dData) {
       bgImgUrl = data.backgroundImage;
     }
     if (bgImg) {
-      ctx.drawImage(bgImg, x, y, pageWidth, pageHeight);
+      if (data.fillRect) {
+        drawImageCover(bgImg, x, y, pageWidth, pageHeight);
+      } else {
+        ctx.drawImage(bgImg, x, y, pageWidth, pageHeight);
+      }
     }
   } else if (data.width && data.height && data.backgroundGradient) {
     ctx.fillStyle = createGradient(ctx, x, y, pageWidth, pageHeight, data.backgroundGradient);
@@ -58,6 +68,14 @@ export async function renderBackground(options: Options, data: Meta2dData) {
   if (grid.enable) {
     drawGrid(data, grid, x, y, pageWidth, pageHeight);
   }
+}
+
+/** 背景图按 cover 方式铺满目标区域：等比放大、居中裁切，避免扩展后被拉变形 */
+function drawImageCover(img: ImageBitmap, x: number, y: number, width: number, height: number) {
+  const scale = Math.max(width / img.width, height / img.height);
+  const sw = width / scale;
+  const sh = height / scale;
+  ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, x, y, width, height);
 }
 
 function drawGrid(data: Meta2dData, grid: any, x: number, y: number, pageWidth: number, pageHeight: number) {

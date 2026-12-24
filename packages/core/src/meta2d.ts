@@ -120,6 +120,7 @@ import {
   flipPen,
   rotatePen,
   translatePen,
+  resizePen,
   translateRect,
   Padding,
   formatPadding,
@@ -233,6 +234,45 @@ function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
 /** 插件图元的 beforeUpdate / afterUpdate、DOM 图元的 setElementStyle 一直按整图元快照工作 ⇒ 不走差量 */
 function canPartialPatch(pen: Pen) {
   return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
+}
+
+/** 绝对值小于 1 按参考尺寸的比例换算，否则按逻辑像素 */
+function toFitOffset(value: number | undefined, size: number) {
+  if (!value) {
+    return 0;
+  }
+  return Math.abs(value) < 1 ? value * size : value;
+}
+
+/**
+ * fillView 单轴计算：容器原始位置 / 尺寸 → 目标位置 / 尺寸
+ * @param delta 该方向多出来的逻辑长度（画布对称扩展，两侧各 delta / 2）
+ * @param extSize 扩展后的画布尺寸（比例偏移的参考值）
+ * @param start / end 贴左（上）/ 贴右（下），两者都开为拉伸
+ */
+function fitAxis(
+  pos: number,
+  size: number,
+  delta: number,
+  extSize: number,
+  start?: boolean,
+  end?: boolean,
+  startOffset?: number,
+  endOffset?: number,
+): [number, number] {
+  // 多出不足 1 像素（比例与设计稿一致）或未设置时保持原位
+  if (Math.abs(delta) < 1 || (!start && !end)) {
+    return [pos, size];
+  }
+  const so = toFitOffset(startOffset, extSize);
+  const eo = toFitOffset(endOffset, extSize);
+  if (start && end) {
+    return [pos - delta / 2 + so, Math.max(size + delta - so - eo, 1)];
+  }
+  if (start) {
+    return [pos - delta / 2 + so, size];
+  }
+  return [pos + delta / 2 - eo, size];
 }
 
 // setValue 修改这些属性时，需要对所在 flex 容器（或自身作为 flex 容器）重新布局
@@ -436,6 +476,9 @@ export class Meta2d extends HTMLElement {
   textAdd?: boolean; // 是否新增文本。主要用于连线文字输入
 
   patchQueue: IValue[] = [];
+  // fillView 运行时状态：自适应容器的原始矩形（计算基准），以及窗口变化时的重算回调
+  private fillOrigins?: Map<string, Rect>;
+  private fillViewHandler?: () => void;
   private queueTimer: any;
   private queueConsume: any;
   /**
@@ -1486,6 +1529,8 @@ export class Meta2d extends HTMLElement {
     // 输入中换数据：先退出输入，否则之后失焦触发的 exitTextInput 会去读已不存在的图元
     this.cancelTextInput();
     this.clearComponentElements();
+    // 换图纸后旧的自适应基准与重算回调失效
+    this.resetFillView();
     this.penMap.clear();
     this.actions = [];
     this.actionIndex = -1;
@@ -2968,15 +3013,9 @@ export class Meta2d extends HTMLElement {
    * @param origin 对齐方式：居中 / 左上角
    */
   fitView(fitContent: boolean | number = true, padding: Padding = 0, origin: FitViewOrigin = FitViewOrigin.Center) {
-    const canvasWidth = this.renderCanvas.clientWidth;
-    const canvasHeight = this.renderCanvas.clientHeight;
-    if (canvasWidth <= 0 || canvasHeight <= 0) {
+    if (this.renderCanvas.clientWidth <= 0 || this.renderCanvas.clientHeight <= 0) {
       return;
     }
-    const [top, right, bottom, left] = formatPadding(padding).map((v) => v || 0);
-    // 扣除留白后的可用显示区域（屏幕像素）
-    const viewWidth = Math.max(canvasWidth - left - right, 1);
-    const viewHeight = Math.max(canvasHeight - top - bottom, 1);
 
     let contentLogicalWidth: number = this.data.width;
     let contentLogicalHeight: number = this.data.height;
@@ -3005,6 +3044,33 @@ export class Meta2d extends HTMLElement {
       contentLogicalWidth = rect.width || (rect.ex !== undefined ? rect.ex - rect.x : 0);
       contentLogicalHeight = rect.height || (rect.ey !== undefined ? rect.ey - rect.y : 0);
     }
+
+    this.fitRect(
+      { x: contentLogicalX, y: contentLogicalY, width: contentLogicalWidth, height: contentLogicalHeight },
+      fitContent,
+      padding,
+      origin,
+    );
+  }
+
+  /**
+   * 视图对准指定的逻辑矩形（fitView / fillView 共用）
+   * @param rect 逻辑坐标矩形
+   */
+  private fitRect(rect: Rect, fitContent: boolean | number, padding: Padding, origin: FitViewOrigin) {
+    const canvasWidth = this.renderCanvas.clientWidth;
+    const canvasHeight = this.renderCanvas.clientHeight;
+    if (canvasWidth <= 0 || canvasHeight <= 0) {
+      return;
+    }
+    const [top, right, bottom, left] = formatPadding(padding).map((v) => v || 0);
+    // 扣除留白后的可用显示区域（屏幕像素）
+    const viewWidth = Math.max(canvasWidth - left - right, 1);
+    const viewHeight = Math.max(canvasHeight - top - bottom, 1);
+    const contentLogicalX = rect.x;
+    const contentLogicalY = rect.y;
+    const contentLogicalWidth = rect.width;
+    const contentLogicalHeight = rect.height;
 
     if (contentLogicalWidth <= 0 || contentLogicalHeight <= 0) {
       scaleCanvas.call(this, 1, {
@@ -3049,6 +3115,106 @@ export class Meta2d extends HTMLElement {
       x: scaleAnchorX,
       y: scaleAnchorY,
     });
+  }
+
+  /**
+   * 自适应铺满（运行态 / 预览用）。
+   *
+   * 按等比完整显示计算缩放，屏幕多出来的空间按顶层容器的 fit 设置分配：
+   * 贴左 / 贴右 / 贴上 / 贴下平移容器，同时开两侧则拉伸容器；子图元由容器递归带动，
+   * 未设置 fit 的图元不动，视图对准对称扩展后的范围，因此自然居中。
+   *
+   * 只改运行时几何：不进撤销栈、不发协作、不修改 data.width / height。
+   * 每次都以容器首次记录的原始矩形为基准计算，重复调用（窗口缩放）结果一致。
+   * 没有可用的 fit 容器、或处于编辑态时，等同 fitView()。
+   */
+  fillView() {
+    const width = this.data.width;
+    const height = this.data.height;
+    const fitPens = Array.from(this.penMap.values()).filter((pen) => pen.fit && pen.container && !pen.parentId);
+    // 编辑态改几何会被保存，只允许运行态执行
+    if (this.options.mode === Mode.Edit || !width || !height || !fitPens.length) {
+      this.resetFillView();
+      this.fitView();
+      return;
+    }
+
+    // 窗口尺寸变化后重新铺满（resizeView 只在画布尺寸变化时触发，不会与本方法互相触发）
+    if (!this.fillViewHandler) {
+      this.fillViewHandler = () => this.fillView();
+      this.on('resizeView', this.fillViewHandler);
+    }
+
+    const viewWidth = this.renderCanvas.clientWidth;
+    const viewHeight = this.renderCanvas.clientHeight;
+    if (viewWidth <= 0 || viewHeight <= 0) {
+      return;
+    }
+
+    // 等比完整显示的缩放比例；取较小值，所以 dx、dy 只有一个大于 0，容器只会被分开不会重叠
+    const scale = Math.min(viewWidth / width, viewHeight / height);
+    const extWidth = viewWidth / scale;
+    const extHeight = viewHeight / scale;
+    const dx = extWidth - width;
+    const dy = extHeight - height;
+
+    if (!this.fillOrigins) {
+      this.fillOrigins = new Map();
+    }
+    const beforeUpdate: Pen[] = [];
+    const update: Pen[] = [];
+    for (const pen of fitPens) {
+      let origin = this.fillOrigins.get(pen.id);
+      if (!origin) {
+        origin = { x: pen.x, y: pen.y, width: pen.width, height: pen.height };
+        this.fillOrigins.set(pen.id, origin);
+      }
+      const fit = pen.fit;
+      const [x, w] = fitAxis(origin.x, origin.width, dx, extWidth, fit.left, fit.right, fit.leftOffset, fit.rightOffset);
+      const [y, h] = fitAxis(origin.y, origin.height, dy, extHeight, fit.top, fit.bottom, fit.topOffset, fit.bottomOffset);
+
+      const sameSize = Math.abs(w - pen.width) < 0.01 && Math.abs(h - pen.height) < 0.01;
+      if (sameSize) {
+        if (Math.abs(x - pen.x) < 0.01 && Math.abs(y - pen.y) < 0.01) {
+          continue;
+        }
+        translatePen(this.penMap, pen, x - pen.x, y - pen.y, beforeUpdate, update, PatchFlag.Rect);
+      } else {
+        // 尺寸变化：非 flex 容器的子图元随容器等比缩放；flex 容器的子图元保持尺寸，下面重新布局
+        const current = { x: pen.x, y: pen.y, width: pen.width, height: pen.height };
+        resizePen(this.penMap, { x, y, width: w, height: h }, current, pen, beforeUpdate, update, PatchFlag.Rect);
+      }
+    }
+
+    if (update.length) {
+      // 被拉伸的 flex 容器（含嵌套在内的）重新排布子图元，避免被拉变形
+      const flexContainers: Pen[] = update.map((pen) => this.penMap.get(pen.id)).filter(isFlexContainer);
+      relayoutFlexContainers(this.penMap, flexContainers, beforeUpdate, update, PatchFlag.Rect);
+      // 连线一端在容器内、另一端在容器外时，端点跟随移动
+      updateTransformedConnectedLines.call(this, beforeUpdate, update);
+      this.patch(undefined, undefined, beforeUpdate, update);
+    }
+
+    // 视图对准对称扩展后的范围，背景同步铺满该范围
+    const extRect = { x: -dx / 2, y: -dy / 2, width: extWidth, height: extHeight };
+    this.fitRect(extRect, true, 0, FitViewOrigin.Center);
+    this.utilityWorker.postMessage({
+      action: WorkerMessage.Option,
+      data: { fillRect: extRect },
+    });
+  }
+
+  /** 清除 fillView 的运行时状态（打开新图纸、退回 fitView 时调用） */
+  private resetFillView() {
+    this.fillOrigins = undefined;
+    if (this.fillViewHandler) {
+      this.off('resizeView', this.fillViewHandler);
+      this.fillViewHandler = undefined;
+      this.utilityWorker?.postMessage({
+        action: WorkerMessage.Option,
+        data: { fillRect: undefined },
+      });
+    }
   }
 
   scale(scale: number, center?: Point) {

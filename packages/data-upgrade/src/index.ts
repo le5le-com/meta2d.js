@@ -1,10 +1,12 @@
 import { intPenCoordinates, Meta2dData } from '@meta2d/core';
 import { buildMeta2dData } from './canvas';
 import { convertPens } from './pen';
+import { convertFits } from './fits';
 
 export function dataUpgrade(data: any) {
   calcCoordinates(data);
-  return buildMeta2dData(data, convertPens(data.pens));
+  // 1.0 自适应区域转成 2.0 透明容器，需在图元转换（绝对坐标、2.0 格式）之后执行
+  return buildMeta2dData(data, convertFits(data, convertPens(data.pens)));
 }
 
 export function componentsUpgrade(data: any) {
