@@ -808,8 +808,12 @@ export function resolveConnectedLineAnchor(
   ) {
     return result;
   }
-  // 非显式画线模式下，选中线的端点用于拖动编辑，不能被其连接的节点抢走。
-  if (connectFrom && activePen?.id === pen.id && !(options.anchorMode & AnchorMode.Drawline)) {
+  // 非显式画线模式下，选中线的端点用于拖动编辑，不能被其连接的节点抢走；
+  // 例外：鼠标是从所连图元内部移过来的（上次拾取停在该图元或其父级上），优先还原为图元锚点以便画新线。
+  if (
+    connectFrom && activePen?.id === pen.id && !(options.anchorMode & AnchorMode.Drawline) &&
+    !hoverFromPen(anchor.connectedPen)
+  ) {
     return result;
   }
   const target = penMap.get(anchor.connectedPen);
@@ -841,6 +845,24 @@ export function resolveConnectedLineAnchor(
   }
   hoverAnchorId = targetAnchor.id;
   return { pen: target, anchor: targetAnchor, top: result.top };
+}
+
+/**
+ * 上一次拾取的 hover 是否为指定图元或其祖先（编辑态下 hover 可能被换算成父级组合）。
+ * 停在选中线端点上时 pick 会提前返回、不更新 hover，因此 hover 保留的是进入锚点前所在的图元。
+ */
+function hoverFromPen(id: string) {
+  if (!hover) {
+    return false;
+  }
+  let p = penMap.get(id);
+  while (p) {
+    if (p.id === hover.id) {
+      return true;
+    }
+    p = p.parentId ? penMap.get(p.parentId) : undefined;
+  }
+  return false;
 }
 
 /** 父级隐藏，或父级 showChild 只显示别的子图元 ⇒ 画不出来，也不该被拾取 */
