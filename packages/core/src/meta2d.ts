@@ -93,6 +93,11 @@ import {
   planAppendToParent,
   isFlexContainer,
   relayoutFlexContainers,
+  FlexRelayoutKeys,
+  fitAxis,
+  partialPatchItem,
+  definedGeometry,
+  canPartialPatch,
   Rect,
   toPngFns,
   wheelFns,
@@ -187,96 +192,6 @@ const ProgressiveInflight = 2;
 const ProgressiveStartTimeout = 1500;
 
 const ClipboardName = 'le5le-clipboard';
-
-/**
- * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
- * 动几何时要带上 calc 维护网格 / 算脏区用的整套几何：取 patchClone 那组字段里**有值的** ——
- * 没值的不带：calc 收到后自己 patchClone 一遍（缺的照样是 undefined，与原来等价）；render 是
- * Object.assign，带上 undefined 反而会把它自己算出来的字段抹掉。
- */
-function partialPatchItem(pen: Pen, val: IValue, geometry: boolean, patchFlag: PatchFlag): Pen {
-  let item: Pen;
-  if (geometry) {
-    item = definedGeometry(pen, patchFlag);
-    // calc onPatch 的 Rect 分支要用（原来随整图元快照一起到）
-    pen.container && (item.container = pen.container);
-    pen.textBox && (item.textBox = pen.textBox);
-  } else {
-    item = { id: pen.id, type: pen.type, index: pen.index, interactive: pen.interactive, patchFlag } as Pen;
-  }
-  for (const k in val) {
-    if (k.indexOf('.') === -1) {
-      item[k] = pen[k];
-    } else {
-      // 'a.b' 由主线程 onPatch 用 setter 落到图元上（与整图元快照里的 pathVals 同一条路），这里只带本次的
-      (item.pathVals ??= {})[k] = val[k];
-    }
-  }
-  // render 只在 update 带 text 时重算文字行 / 文字框（整图元快照恒带 text）：改 fontSize / textAlign 等也要重排
-  if (pen.text != undefined) {
-    item.text = pen.text;
-  }
-  return item;
-}
-
-/** patchClone 那组字段里有值的（理由见 partialPatchItem） */
-function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
-  const full = patchClone(pen, { patchFlag });
-  const item = {} as Pen;
-  for (const k in full) {
-    if (full[k] !== undefined) {
-      item[k] = full[k];
-    }
-  }
-  return item;
-}
-
-/** 插件图元的 beforeUpdate / afterUpdate、DOM 图元的 setElementStyle 一直按整图元快照工作 ⇒ 不走差量 */
-function canPartialPatch(pen: Pen) {
-  return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
-}
-
-/** 绝对值小于 1 按参考尺寸的比例换算，否则按逻辑像素 */
-function toFitOffset(value: number | undefined, size: number) {
-  if (!value) {
-    return 0;
-  }
-  return Math.abs(value) < 1 ? value * size : value;
-}
-
-/**
- * fillView 单轴计算：容器原始位置 / 尺寸 → 目标位置 / 尺寸
- * @param delta 该方向多出来的逻辑长度（画布对称扩展，两侧各 delta / 2）
- * @param extSize 扩展后的画布尺寸（比例偏移的参考值）
- * @param start / end 贴左（上）/ 贴右（下），两者都开为拉伸
- */
-function fitAxis(
-  pos: number,
-  size: number,
-  delta: number,
-  extSize: number,
-  start?: boolean,
-  end?: boolean,
-  startOffset?: number,
-  endOffset?: number,
-): [number, number] {
-  // 多出不足 1 像素（比例与设计稿一致）或未设置时保持原位
-  if (Math.abs(delta) < 1 || (!start && !end)) {
-    return [pos, size];
-  }
-  const so = toFitOffset(startOffset, extSize);
-  const eo = toFitOffset(endOffset, extSize);
-  if (start && end) {
-    return [pos - delta / 2 + so, Math.max(size + delta - so - eo, 1)];
-  }
-  if (start) {
-    return [pos - delta / 2 + so, size];
-  }
-  return [pos + delta / 2 - eo, size];
-}
-
-// setValue 修改这些属性时，需要对所在 flex 容器（或自身作为 flex 容器）重新布局
-const FlexRelayoutKeys: string[] = ['x', 'y', 'width', 'height', 'visible', 'layout', 'container', 'ratio', 'flex'];
 
 const WindowResizeLayoutStyles = ['flex', 'width', 'height', 'box-sizing'] as const;
 const WindowResizeDisplayStyles = ['visibility', 'pointer-events'] as const;

@@ -468,3 +468,45 @@ export function relayoutFlexContainers(
   mergePatch(beforeUpdate, update, before, after);
   return true;
 }
+
+// setValue 修改这些属性时，需要对所在 flex 容器（或自身作为 flex 容器）重新布局
+export const FlexRelayoutKeys: string[] = ['x', 'y', 'width', 'height', 'visible', 'layout', 'container', 'ratio', 'flex'];
+
+/** 绝对值小于 1 按参考尺寸的比例换算，否则按逻辑像素 */
+function toFitOffset(value: number | undefined, size: number) {
+  if (!value) {
+    return 0;
+  }
+  return Math.abs(value) < 1 ? value * size : value;
+}
+
+/**
+ * fillView 单轴计算：容器原始位置 / 尺寸 → 目标位置 / 尺寸
+ * @param delta 该方向多出来的逻辑长度（画布对称扩展，两侧各 delta / 2）
+ * @param extSize 扩展后的画布尺寸（比例偏移的参考值）
+ * @param start / end 贴左（上）/ 贴右（下），两者都开为拉伸
+ */
+export function fitAxis(
+  pos: number,
+  size: number,
+  delta: number,
+  extSize: number,
+  start?: boolean,
+  end?: boolean,
+  startOffset?: number,
+  endOffset?: number,
+): [number, number] {
+  // 多出不足 1 像素（比例与设计稿一致）或未设置时保持原位
+  if (Math.abs(delta) < 1 || (!start && !end)) {
+    return [pos, size];
+  }
+  const so = toFitOffset(startOffset, extSize);
+  const eo = toFitOffset(endOffset, extSize);
+  if (start && end) {
+    return [pos - delta / 2 + so, Math.max(size + delta - so - eo, 1)];
+  }
+  if (start) {
+    return [pos - delta / 2 + so, size];
+  }
+  return [pos + delta / 2 - eo, size];
+}

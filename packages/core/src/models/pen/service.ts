@@ -6,9 +6,9 @@ import { Pen } from './pen';
 import { rotateVector } from '../../math';
 import { s8 } from '../../utils';
 import { fontCacheSuffix } from '../../utils/font';
-import { Gradient } from './types';
+import { Gradient, IValue } from './types';
 import { GradientType, Align } from './const';
-import { defaultAnchorFns } from './handle';
+import { afterUpdateFns, beforeUpdateFns, defaultAnchorFns } from './handle';
 import { getCurveSegmentPoints, getLineSegmentsLength, getSegmentPointByPosition } from './line';
 import { t } from '../../locale';
 
@@ -148,6 +148,54 @@ export function patchClone(pen: Pen, props?: any) {
     return Object.assign(item, props);
   }
   return item;
+}
+
+/**
+ * setValue 队列的差量条目（见 Meta2d.valsToPens 的 partial）。
+ * 动几何时要带上 calc 维护网格 / 算脏区用的整套几何：取 patchClone 那组字段里**有值的** ——
+ * 没值的不带：calc 收到后自己 patchClone 一遍（缺的照样是 undefined，与原来等价）；render 是
+ * Object.assign，带上 undefined 反而会把它自己算出来的字段抹掉。
+ */
+export function partialPatchItem(pen: Pen, val: IValue, geometry: boolean, patchFlag: PatchFlag): Pen {
+  let item: Pen;
+  if (geometry) {
+    item = definedGeometry(pen, patchFlag);
+    // calc onPatch 的 Rect 分支要用（原来随整图元快照一起到）
+    pen.container && (item.container = pen.container);
+    pen.textBox && (item.textBox = pen.textBox);
+  } else {
+    item = { id: pen.id, type: pen.type, index: pen.index, interactive: pen.interactive, patchFlag } as Pen;
+  }
+  for (const k in val) {
+    if (k.indexOf('.') === -1) {
+      item[k] = pen[k];
+    } else {
+      // 'a.b' 由主线程 onPatch 用 setter 落到图元上（与整图元快照里的 pathVals 同一条路），这里只带本次的
+      (item.pathVals ??= {})[k] = val[k];
+    }
+  }
+  // render 只在 update 带 text 时重算文字行 / 文字框（整图元快照恒带 text）：改 fontSize / textAlign 等也要重排
+  if (pen.text != undefined) {
+    item.text = pen.text;
+  }
+  return item;
+}
+
+/** patchClone 那组字段里有值的（理由见 partialPatchItem） */
+export function definedGeometry(pen: Pen, patchFlag: PatchFlag): Pen {
+  const full = patchClone(pen, { patchFlag });
+  const item = {} as Pen;
+  for (const k in full) {
+    if (full[k] !== undefined) {
+      item[k] = full[k];
+    }
+  }
+  return item;
+}
+
+/** 插件图元的 beforeUpdate / afterUpdate、DOM 图元的 setElementStyle 一直按整图元快照工作 ⇒ 不走差量 */
+export function canPartialPatch(pen: Pen) {
+  return !beforeUpdateFns[pen.type] && !afterUpdateFns[pen.type] && pen.category !== PenCategory.HtmlElement;
 }
 
 export function setBackgrounds(
