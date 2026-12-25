@@ -219,7 +219,8 @@ function convertType(value: string, type: string) {
 
 function replaceStringTemplatePenVars(str: string, pen: Pen, vars: Record<string, any>) {
   return str.replace(/\${(.*?)}/g, (match, key) => {
-    const val = getter(pen, key) || getter(vars, key);
+    // 0 / false / '' 是有效值，只有取不到（null / undefined）时才查全局变量
+    const val = getter(pen, key) ?? getter(vars, key);
     return val?.toString() || '';
   });
 }
