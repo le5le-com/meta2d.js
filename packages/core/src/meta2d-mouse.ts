@@ -1,4 +1,5 @@
 import { probe } from './perf/probe';
+import { wheelScrollPenBy } from './models/container/scroll';
 import { WorkerMessage, AnchorMode, HoverType, Mode, PlayState, RuleStyle, InteractionMode, GuideLine } from './types';
 import { RuleStyleConfigs, VALID_TRANSITIONS } from './const';
 import { Meta2d } from './meta2d';
@@ -12,6 +13,7 @@ import {
   EventType,
   getAllChildren,
   getAllPens,
+  getClipRect,
   getFlexInsertLine,
   inputFns,
   InputMode,
@@ -228,6 +230,16 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
   this.mousedown.button = e.button;
   this.mousedown.offsetX = e.offsetX;
   this.mousedown.offsetY = e.offsetY;
+
+  // 运行态：在开启拖拽的滚动容器上按下，记录起点（拖动内容滚动）
+  this.scrollDrag = undefined;
+  this.scrollDragMoved = false;
+  if (this.options.mode === Mode.Run && e.button === 0) {
+    const scrollPen = this.findScrollContainer(this.hover);
+    if (scrollPen?.scroll?.drag) {
+      this.scrollDrag = { id: scrollPen.id, x: e.offsetX, y: e.offsetY, moved: false };
+    }
+  }
 
   // 1. 连线中鼠标按下：新增锚点、完成连线等
   if (handleDrawingLineDown.call(this)) {
@@ -1067,6 +1079,11 @@ export function deleteActiveGuideLine(this: Meta2d): boolean {
 }
 
 export function handleClick(this: Meta2d, e: MouseEvent) {
+  // 刚拖动滚动过容器内容，这次松手不算点击
+  if (this.scrollDragMoved) {
+    this.scrollDragMoved = false;
+    return;
+  }
   if (!this.hover || !this.hover.id) {
     return;
   }
@@ -1227,6 +1244,25 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
   // 同时保存画布坐标和屏幕坐标，放大镜截图需要使用未经过画布变换的屏幕坐标。
   this.mousePos.offsetX = e.offsetX;
   this.mousePos.offsetY = e.offsetY;
+
+  // 拖动滚动容器内容：移动超过 3px 才算拖动，之后松手不触发点击
+  const drag = this.scrollDrag;
+  if (drag && e.buttons & 1) {
+    let dx = e.offsetX - drag.x;
+    let dy = e.offsetY - drag.y;
+    if (drag.moved || Math.abs(dx) + Math.abs(dy) > 3) {
+      drag.moved = true;
+      drag.x = e.offsetX;
+      drag.y = e.offsetY;
+      const direction = this.penMap.get(drag.id)?.scroll?.direction || 'vertical';
+      direction === 'vertical' && (dx = 0);
+      direction === 'horizontal' && (dy = 0);
+      const scale = this.data.scale || 1;
+      // 内容跟着鼠标走，滚动方向与拖动方向相反
+      this.scrollPenBy(drag.id, -dx / scale, -dy / scale);
+      return;
+    }
+  }
 
   // 拖动参考线中，不处理其他交互
   if (this.draggingGuideLine) {
@@ -1513,6 +1549,12 @@ function handleCanvasModeMove(this: Meta2d): void {
 export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
   e.preventDefault();
 
+  // 拖动滚动结束：拖动过就屏蔽随后的 click
+  if (this.scrollDrag) {
+    this.scrollDragMoved = this.scrollDrag.moved;
+    this.scrollDrag = undefined;
+  }
+
   // 参考线拖动结束
   if (this.draggingGuideLine) {
     handleGuidelineDragEnd.call(this, e);
@@ -1760,6 +1802,23 @@ export function handleMouseLeave(this: Meta2d, e: MouseEvent): void {
   !this.draggingGuideLine && updateGuidelineCursor.call(this, undefined);
 }
 
+/**
+ * 滚动会移动容器的子图元 ⇒ onPatch 发现 hover 图元几何变了就清空 hover，等下一帧重新拾取（worker 往返）。
+ * 连续滚轮时，这段空档里的事件拿不到 hover，会落到画布平移上。
+ * 空档里沿用上一次滚动的容器：鼠标仍在它的视口内才算
+ */
+function lastWheelScrollPen(this: Meta2d, e: WheelEvent) {
+  const pen = this.wheelScrollId ? this.penMap.get(this.wheelScrollId) : undefined;
+  if (!pen?.container || pen.visible === false || this.hover) {
+    return;
+  }
+  const pos = this.toLogicalMouse(e);
+  const view = getClipRect(pen);
+  if (pos.x >= view.x && pos.x <= view.x + view.width && pos.y >= view.y && pos.y <= view.y + view.height) {
+    return pen;
+  }
+}
+
 export function handleWheel(this: Meta2d, e: WheelEvent): void {
   if (this.interactionStateMachine.state) {
     return;
@@ -1776,6 +1835,29 @@ export function handleWheel(this: Meta2d, e: WheelEvent): void {
 
   e.preventDefault();
   e.stopPropagation();
+
+  // 滚动容器 / each 容器：滚轮滚动容器内容，滚到边界也不放行给画布（按住 Ctrl 仍是缩放画布）
+  if (!e.ctrlKey) {
+    const scrollPen = this.findScrollContainer(this.hover) || lastWheelScrollPen.call(this, e);
+    if (scrollPen && scrollPen.scroll?.wheel !== false) {
+      this.wheelScrollId = scrollPen.id;
+      // deltaMode 1 为按行滚动，换算成像素
+      const unit = e.deltaMode === 1 ? 16 : 1;
+      let dx = (e.shiftKey ? e.deltaY : e.deltaX) * unit;
+      let dy = (e.shiftKey ? 0 : e.deltaY) * unit;
+      const direction = scrollPen.scroll?.direction || 'vertical';
+      if (direction === 'vertical') {
+        dx = 0;
+      } else if (direction === 'horizontal') {
+        dx = dx || dy;
+        dy = 0;
+      }
+      // 屏幕像素换算成画布坐标
+      const scale = this.data.scale || 1;
+      wheelScrollPenBy.call(this, scrollPen, dx / scale, dy / scale);
+      return;
+    }
+  }
 
   // 缩放
   if (e.ctrlKey) {

@@ -1,9 +1,27 @@
 import { Dialog } from './component/dialog';
 import { inArray, inRange } from './math';
 import { Meta2d } from './meta2d';
-import { Condition, Event, EventType, Pen, PenAction, PenActionType, PenCategory, TargetType } from './models';
+import {
+  Condition,
+  Event,
+  EventType,
+  Pen,
+  PenAction,
+  PenActionType,
+  PenCategory,
+  TargetType,
+} from './models';
+import { setEachInstanceProps } from './models/container/each';
 import { WorkerMessage } from './types';
-import { getLocalVars, getter, getURLParams, replaceStringTemplateVars } from './utils';
+import {
+  getLocalVars,
+  getter,
+  getURLParams,
+  hasTemplate,
+  normalizePath,
+  renderTemplate,
+  replaceStringTemplateVars,
+} from './utils';
 
 export const events: { [key: number]: Function } = {
   [PenActionType.Link]: onLink,
@@ -113,7 +131,7 @@ function judgeCondition(this: Meta2d, pen: Pen, condition: Condition) {
   if (type) {
     if (fn) {
       if (FnMap.has(condition)) {
-        can = FnMap.get(condition)?.(pen, { meta2d: this });
+        can = FnMap.get(condition)?.(pen, eventContext.call(this, pen));
       } else {
         try {
           const func = new Function('pen', 'context', fn) as (
@@ -124,7 +142,7 @@ function judgeCondition(this: Meta2d, pen: Pen, condition: Condition) {
           ) => boolean;
 
           FnMap.set(condition, func);
-          can = func(pen, { meta2d: this });
+          can = func(pen, eventContext.call(this, pen));
         } catch (err) {
           console.error('[meta2d]: 在创建函数时出现错误:', err, 'code:', fn);
           can = false;
@@ -136,7 +154,8 @@ function judgeCondition(this: Meta2d, pen: Pen, condition: Condition) {
     if (targetType === TargetType.Pen) {
       value = this.penMap.get(target)[targetKey];
     }
-    let compareValue = getter(pen, key);
+    // 条件 key 支持 $item.xxx 等 each 运行时变量
+    let compareValue = resolvePenValue.call(this, pen, key);
     switch (operator) {
       case '>':
         can = compareValue > +value;
@@ -185,8 +204,8 @@ function getSendData(meta2d: Meta2d, data: any[], pen: Pen) {
         const pen = meta2d.find(item.id)[0];
         value[item.prop] = getter(pen, item.key);
       } else {
-        if (typeof item.value === 'string' && item.value.includes('${')) {
-          value[item.prop] = replaceStringTemplatePenVars(item.value, pen, vars);
+        if (typeof item.value === 'string' && hasTemplate(item.value)) {
+          value[item.prop] = replaceStringTemplatePenVars.call(meta2d, item.value, pen, vars);
         } else {
           value[item.prop] = convertType(item.value, item.type);
         }
@@ -217,20 +236,37 @@ function convertType(value: string, type: string) {
   return value;
 }
 
-function replaceStringTemplatePenVars(str: string, pen: Pen, vars: Record<string, any>) {
-  return str.replace(/\${(.*?)}/g, (match, key) => {
-    // 0 / false / '' 是有效值，只有取不到（null / undefined）时才查全局变量
-    const val = getter(pen, key) ?? getter(vars, key);
-    return val?.toString() || '';
-  });
+/**
+ * 按路径取值：each 运行时变量（$item / $index / $length）→ 图元自身 → 全局变量。
+ * 0 / false / '' 是有效值，只有取不到（null / undefined）时才往下查。
+ */
+function resolvePenValue(this: Meta2d, pen: Pen, key: string, globalVars?: Record<string, any>) {
+  const runtime = this.eachRuntime.resolve(pen, key);
+  if (runtime.found) {
+    return runtime.value;
+  }
+  const path = normalizePath(key);
+  return getter(pen, path) ?? (globalVars ? getter(globalVars, path) : undefined);
+}
+
+/** 事件 / 条件函数的 context：each 实例上的图元额外带上 $item / $index */
+function eventContext(this: Meta2d, pen: Pen) {
+  const info = pen.eachInstance;
+  return info ? { meta2d: this, $item: info.item, $index: info.index } : { meta2d: this };
+}
+
+/** 替换字符串里的模板表达式（兼容 ${} 和 {{ }}），结果始终是字符串 */
+function replaceStringTemplatePenVars(this: Meta2d, str: string, pen: Pen, vars: Record<string, any>) {
+  const val = renderTemplate(str, (path) => resolvePenValue.call(this, pen, path, vars));
+  return val == undefined ? '' : String(val);
 }
 
 function onLink(this: Meta2d, pen: Pen, e: PenAction) {
   const { value, params } = e.payload;
   if (value && typeof value === 'string') {
     let url = value;
-    if (url.includes('${')) {
-      url = replaceStringTemplatePenVars(url, pen, vars);
+    if (hasTemplate(url)) {
+      url = replaceStringTemplatePenVars.call(this, url, pen, vars);
     }
     window.open(url, params ?? '_blank');
     return;
@@ -251,10 +287,12 @@ function onSetProps(this: Meta2d, pen: Pen, e: PenAction) {
         const lineAnimation = source?.animations?.[source.currentAnimation ?? 0]?.lineAnimation;
         _value[key] = sourceKey === 'animateReverse'
           ? (lineAnimation ? lineAnimation.reverse ?? false : undefined)
-          : source?.[sourceKey];
+          : typeof sourceKey === 'string' && sourceKey[0] === '$'
+            ? this.eachRuntime.resolve(source, sourceKey).value // each 运行时变量，如 $length
+            : source?.[sourceKey];
       } else {
-        if (typeof value[key] === 'string' && value[key].includes('${')) {
-          _value[key] = replaceStringTemplatePenVars(value[key], pen, vars);
+        if (hasTemplate(value[key])) {
+          _value[key] = replaceStringTemplatePenVars.call(this, value[key], pen, vars);
         } else if (
           typeof value[key] === 'string' &&
           ((value[key].startsWith('{') && value[key].endsWith('}')) ||
@@ -274,6 +312,10 @@ function onSetProps(this: Meta2d, pen: Pen, e: PenAction) {
     const reverse = animateReverse === true || animateReverse === 'true'
       ? true
       : animateReverse === false || animateReverse === 'false' ? false : undefined;
+    // each 实例上触发：目标在模板子树内时只改这一项的实例属性，不改模板
+    if (pen.eachInstance && setEachInstanceProps.call(this, pen, e.target, props)) {
+      return;
+    }
     const vals: Partial<Pen>[] = [];
     pens.forEach((pen: Pen) => {
       const val: Partial<Pen> = { id: pen.id, ...props };
@@ -338,12 +380,12 @@ function onJS(this: Meta2d, pen: Pen, e: PenAction) {
         context?: { meta2d: Meta2d },
       ) => void;
       FnMap.set(e, func);
-      func(pen, e.payload.params, { meta2d: this });
+      func(pen, e.payload.params, eventContext.call(this, pen));
     } catch (err) {
       console.error('[meta2d]: 在创建函数时出现错误:', err, 'code:', e.payload.value);
     }
   } else {
-    FnMap.get(e)?.(pen, e.payload.params, { meta2d: this });
+    FnMap.get(e)?.(pen, e.payload.params, eventContext.call(this, pen));
   }
 }
 
@@ -403,8 +445,8 @@ async function onNavigator(this: Meta2d, pen: Pen, e: PenAction) {
 
 function onDialog(this: Meta2d, pen: Pen, e: PenAction) {
   let url = e.payload.params;
-  if (url.includes('${')) {
-    url = replaceStringTemplatePenVars(url, pen, vars);
+  if (hasTemplate(url)) {
+    url = replaceStringTemplatePenVars.call(this, url, pen, vars);
   }
   if (!this.dialog) {
     this.dialog = new Dialog(this);
@@ -428,8 +470,8 @@ function onSendData(this: Meta2d, pen: Pen, e: PenAction) {
     }
 
     // 预处理 URL：替换模板变量
-    if (config.url && typeof config.url === 'string' && config.url.includes('${')) {
-      config.url = replaceStringTemplatePenVars(config.url, pen, vars);
+    if (config.url && hasTemplate(config.url)) {
+      config.url = replaceStringTemplatePenVars.call(this, config.url, pen, vars);
     }
   }
 

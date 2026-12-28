@@ -1,5 +1,5 @@
 import { PlayState } from '../../types';
-import { ConnectLine, Gradient, Property, Trigger, Event, Background, ProgressColor, TargetType, IValue, FlexLayout, FlexItem, PenFit } from './types';
+import { ConnectLine, Gradient, Property, Trigger, Event, Background, ProgressColor, TargetType, IValue, FlexLayout, FlexItem, PenFit, EachConfig, ScrollConfig, EachView, EachHover, EachInstanceInfo } from './types';
 import {
   Align,
   BackgroundType,
@@ -202,6 +202,13 @@ export interface Pen extends Rect {
   layout?: FlexLayout; // 容器布局。需同时设置 container 才生效，子图元按 children 顺序自动排布
   flex?: FlexItem; // 作为 flex 容器子图元时的布局属性（grow / shrink / alignSelf）
   fit?: PenFit; // 容器自适应设置，仅顶层容器生效，预览时由 fillView 处理
+  each?: EachConfig; // each 循环容器配置（type 为 'each' 时生效）
+  // each 实例表：按模板绘制的每一项（运行时字段，不保存、不进历史，只在生成时随补丁发给 render）
+  eachView?: EachView;
+  eachHover?: EachHover; // each 当前悬停的实例图元（运行时字段，render 按它画悬停样式）
+  eachInstance?: EachInstanceInfo; // 只出现在主线程的实例视图对象上：所属 each 和数据项（事件、条件、动作取 $item）
+  scrollOffset?: { x: number; y: number }; // 滚动容器当前已滚动的距离，随补丁同步给 render 画滚动条（运行时字段，不保存）
+  scroll?: ScrollConfig; // 滚动配置（type 为 'scroll' / 'each' 时生效）。注意 scrolling 是 iframe 的旧字段，不要混用
   // flex 布局内部记录（非用户配置）：被布局改变尺寸前的原始尺寸，以及布局给出的尺寸，用于下次布局从原始尺寸重新计算
   flexBasis?: { width: number; height: number; layoutWidth: number; layoutHeight: number };
   children?: string[];

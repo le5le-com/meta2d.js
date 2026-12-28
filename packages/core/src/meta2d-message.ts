@@ -228,7 +228,8 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   probe.time('main:view:images', t);
 }
 
-export async function loadImages(this: Meta2d, inViewIds: string[]) {
+/** extraPens：不在 penMap 里、但也要加载图片的图元（each 实例覆盖了 image 时用） */
+export async function loadImages(this: Meta2d, inViewIds: string[], extraPens?: Pen[]) {
   // 判断是否需要加载图形
   const images = new Set<string>();
   const imagePens: Pen[] = [];
@@ -319,6 +320,7 @@ export async function loadImages(this: Meta2d, inViewIds: string[]) {
       visit(pen);
     }
   }
+  extraPens?.forEach(visit);
 
   // 克隆必须在第一个 await 之前做完：原来是边收集边克隆，拿到的是此刻的图元状态
   // 「已加载」和「正在加载」的尺寸都要比：缩放时同一个 URL 会有好几个尺寸同时在飞，

@@ -9,6 +9,7 @@ import {
   Point,
   Pen,
   flipRender,
+  getAncestorClipRects,
   rotateRender,
   expandRect,
   translateRect,
@@ -1782,6 +1783,8 @@ function renderCollaboratePointers() {
 
 function renderDraggingPens() {
   ctx.save();
+  // 拖拽预览里的祖先容器同样被平移过，按它们算视口，裁剪和预览位置保持一致
+  const dragMap = new Map(draggingPens.map((pen): [string, Pen] => [pen.id, pen]));
 
   for (const pen of draggingPens) {
     // Group 只是逻辑容器，主渲染不会绘制，拖拽预览也应保持一致。
@@ -1790,6 +1793,15 @@ function renderDraggingPens() {
     }
 
     ctx.save();
+    // 滚动容器 / each 容器：超出容器视口的子孙不显示（与主画布 renderPens 一致）
+    const clipRects = pen.parentId ? getAncestorClipRects(pen, dragMap) : undefined;
+    if (clipRects) {
+      for (const r of clipRects) {
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.width, r.height);
+        ctx.clip();
+      }
+    }
     ctx.strokeStyle = pen.activeColor || pen.color || data.color || options.color;
     if (pen.lineWidth) {
       ctx.lineWidth = pen.lineWidth <= 1 ? 1 / data.scale : pen.lineWidth;

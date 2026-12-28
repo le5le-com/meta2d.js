@@ -599,7 +599,7 @@ export function pick(
       y >= item.y - margin &&
       y <= item.ey + margin &&
       // 放在外框预筛之后：只有落在框内的子图元才往上查父级
-      !(item.parentId && hiddenByParent(item))
+      !(item.parentId && (hiddenByParent(item) || clippedByParent(item, _x, _y)))
     ) {
       found = false;
       // 已有选中目标、只是往下找 top 时不再认锚点，免得覆盖；
@@ -865,6 +865,22 @@ function hoverFromPen(id: string) {
   return false;
 }
 
+/**
+ * 点落在祖先滚动容器 / each 容器的视口之外 ⇒ 这部分被裁掉了，不可拾取。
+ * calc 里的 container 是绝对坐标 {x, y, ex, ey}（见 calc worker 的 makePen）
+ */
+function clippedByParent(pen: Pen, x: number, y: number) {
+  let p = pen.parentId ? penMap.get(pen.parentId) : undefined;
+  while (p) {
+    const c = p.container as Pen['container'] & { ex: number; ey: number };
+    if ((p.type === 'scroll' || p.type === 'each') && c && (x < c.x || x > c.ex || y < c.y || y > c.ey)) {
+      return true;
+    }
+    p = p.parentId ? penMap.get(p.parentId) : undefined;
+  }
+  return false;
+}
+
 /** 父级隐藏，或父级 showChild 只显示别的子图元 ⇒ 画不出来，也不该被拾取 */
 function hiddenByParent(pen: Pen) {
   let p = pen;
@@ -1038,11 +1054,17 @@ export function onActive(e: MessageEvent) {
     activePens = getAllPens(penMap, e.data.pens);
     activePen = e.data.pens.length === 1 ? activePens[0] : undefined;
 
-    let { penIds, boundary } = getPensInPenBoundary(activePens);
+    let { penIds, boundary } = getPensInPenBoundary(activePens, false);
 
     // 父子图元的活动盒子以父图元为主
     if (e.data.pens.length === 1 && activePens.length > 1 && !e.data.activeBoundary) {
       e.data.activeBoundary = getBoundary(e.data.pens, textBoxs);
+      // 滚动 / each 容器：子孙超出容器的部分被裁剪不可见，选中框只用容器自身；
+      // box 保留全部子孙的外接盒，局部重绘仍覆盖超出部分
+      const root = penMap.get(e.data.pens[0].id);
+      if ((root?.type === 'scroll' || root?.type === 'each') && root.container) {
+        boundary = Object.assign(e.data.activeBoundary, { box: boundary.box || boundary });
+      }
     } else if (e.data.activeBoundary) {
       // 场景1：多选+包围盒旋转时，设置属性，不希望包围盒改变为无旋转角度的新包围盒。理想情况应该重新计算合理的包围盒
       // 场景2：撤销重做的情况下，希望指定包围盒
@@ -1379,8 +1401,9 @@ function queryTextBoxsIndexed(box: Rect, out: Pen[]) {
   }
 }
 
-export function getPensInPenBoundary(penOrPens: Pen | Pen[]) {
-  const pens = getCompletePens(Array.isArray(penOrPens) ? penOrPens : [penOrPens]);
+/** withEach：模板内图元带上所在的 each 容器（脏区用）；算选中框时传 false，否则选中框会被撑成整个 each */
+export function getPensInPenBoundary(penOrPens: Pen | Pen[], withEach = true) {
+  const pens = getCompletePens(Array.isArray(penOrPens) ? penOrPens : [penOrPens], withEach);
   const boundary = getBoundary(pens, textBoxs);
 
   // lineWidth ≤ 1 的图元，render 一律按屏幕 1 像素画（ctx.lineWidth = 1 / scale），还先平移 −0.5。
@@ -1575,8 +1598,8 @@ export function getPensInRects(rects: Rect[]): string[] {
   return hits.map((p) => p.id);
 }
 
-function getCompletePens(pens: Pen[]) {
-  return pens.map((pen) => {
+function getCompletePens(pens: Pen[], withEach = true) {
+  const list = pens.map((pen) => {
     const cachedPen = penMap.get(pen.id);
     if (!cachedPen) {
       return pen;
@@ -1585,6 +1608,18 @@ function getCompletePens(pens: Pen[]) {
     // 样式更新可能只传差量字段，计算渲染脏区时需要补齐图元几何和旧样式。
     return { ...cachedPen, ...pen };
   });
+  if (!withEach) {
+    return list;
+  }
+  // each 按模板绘制所有实例：模板内图元变化（含 GIF 换帧）时，整个 each 都要重画
+  const eachs = new Map<string, Pen>();
+  for (const pen of list) {
+    for (let p = penMap.get(pen.parentId); p; p = p.parentId ? penMap.get(p.parentId) : undefined) {
+      p.type === 'each' && eachs.set(p.id, p);
+    }
+  }
+  eachs.forEach((each) => list.push(each));
+  return list;
 }
 
 // 计算在boundary边界中的其他pens

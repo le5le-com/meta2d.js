@@ -667,6 +667,22 @@ export function makePensId(pens: Pen[]) {
         .filter((id): id is string => !!id);
     }
 
+    // each 容器：模板 id、字段映射里按 id 指定的图元跟着换成新 id（按 tag 指定的不受影响）。
+    // 生成新对象，避免改到复制来源共享的配置
+    if (pen.each && (pen.each.template || pen.each.bindings?.length)) {
+      const each = { ...pen.each };
+      if (each.template) {
+        const template = penIds.get(each.template);
+        template ? (each.template = template) : delete each.template;
+      }
+      if (each.bindings) {
+        each.bindings = each.bindings.map((binding) =>
+          binding.penTag && penIds.has(binding.penTag) ? { ...binding, penTag: penIds.get(binding.penTag) } : binding,
+        );
+      }
+      pen.each = each;
+    }
+
     if (Array.isArray(pen.anchors)) {
       for (const pt of pen.anchors) {
         const connectedPen = penIds.get(pt.connectedPen);
@@ -1026,6 +1042,20 @@ export function resizePen(
   pen.pivot.y = newBoundaryCenter.y + newPivotDy;
 
   update?.push(patchClone(pen, { container: pen.container, patchFlag }));
+
+  // 滚动容器：子图元保持自身尺寸，只跟着视口左上角平移；容器比内容小时由滚动查看
+  if (pen.children && isClipContainer(pen) && !isFlexContainer(pen)) {
+    const c = pen.container;
+    const dx = pen.x + pen.width * c.x - (oldPenRect.x + oldPenRect.width * c.x);
+    const dy = pen.y + pen.height * c.y - (oldPenRect.y + oldPenRect.height * c.y);
+    if (dx || dy) {
+      for (const id of pen.children) {
+        const child = penMap.get(id);
+        child && translatePen(penMap, child, dx, dy, beforeUpdate, update, patchFlag);
+      }
+    }
+    return;
+  }
 
   // flex 容器的子图元保持自身尺寸，位置由调用方重新布局决定，这里不做等比缩放
   if (pen.children && !isFlexContainer(pen)) {
@@ -1570,6 +1600,45 @@ export function isEffectiveVisible(pen: Pen, penMap: Map<string, Pen>): boolean 
   }
 
   return true;
+}
+
+/** 是否会裁剪子孙的容器（滚动容器 / each 循环容器）：子孙只在容器视口内显示、可点击 */
+export function isClipContainer(pen?: Pen): boolean {
+  return !!pen && !!pen.container && (pen.type === 'scroll' || pen.type === 'each');
+}
+
+/** 容器视口：container 比例区域（画布绝对坐标） */
+export function getClipRect(pen: Pen) {
+  const c = pen.container;
+  return {
+    x: pen.x + pen.width * c.x,
+    y: pen.y + pen.height * c.y,
+    width: pen.width * c.width,
+    height: pen.height * c.height,
+  };
+}
+
+/**
+ * 滚动内容末端的留白：flex 布局的右 / 下内边距。
+ * 和网页滚动容器一样，滚到底 / 最右时最后一项后面也留出 padding，不贴着视口边缘
+ */
+export function getScrollEndPadding(pen: Pen) {
+  const p = pen.layout?.padding;
+  const [, right, bottom] = Array.isArray(p) ? p : [p, p, p, p];
+  return { right: right || 0, bottom: bottom || 0 };
+}
+
+/** 图元所有祖先裁剪容器的视口（由内到外）；没有时返回 undefined */
+export function getAncestorClipRects(pen: Pen, penMap: Map<string, Pen>) {
+  let rects: { x: number; y: number; width: number; height: number }[] | undefined;
+  let cur = pen.parentId ? penMap.get(pen.parentId) : undefined;
+  while (cur) {
+    if (isClipContainer(cur)) {
+      (rects || (rects = [])).push(getClipRect(cur));
+    }
+    cur = cur.parentId ? penMap.get(cur.parentId) : undefined;
+  }
+  return rects;
 }
 
 export function isEffectiveShowChild(pen: Pen, penMap: Map<string, Pen>): boolean {

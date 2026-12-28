@@ -15,6 +15,7 @@ import { pentagram } from './pentagram';
 import { cube } from './cube';
 import { svgPath } from './svgPath';
 import { vector } from './vector';
+import { eachDraw } from './each';
 
 export const basePenDefines = [
   {
@@ -122,7 +123,20 @@ export const basePenDefines = [
   {
     type: 'vector',
     draw: vector,
-  }
+  },
+  // each 循环容器：自身按矩形绘制，再按实例表把模板画多遍（见 ./each）；滚动容器：按矩形绘制，子图元的裁剪和滚动由渲染与交互层处理
+  {
+    type: 'each',
+    draw: eachDraw,
+    defaultAnchorFn,
+    edgeFn: rectangleEdge,
+  },
+  {
+    type: 'scroll',
+    draw: rectangle,
+    defaultAnchorFn,
+    edgeFn: rectangleEdge,
+  },
 ];
 
 const defaultAnchors = [

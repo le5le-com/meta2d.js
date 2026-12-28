@@ -120,6 +120,7 @@ import {
   TextDecoration,
   gradientToCss,
   getAllPens,
+  isClipContainer,
   makePensId,
   outermostPens,
   flipPen,
@@ -141,6 +142,29 @@ import {
   collectVectorRefs,
 } from './models';
 import { addPath, getPathBBoxCache, getPathBBoxs } from './workers/utility/svg';
+import {
+  collapseAllEach,
+  EachRuntime,
+  expandAllEach,
+  onEachPatchApplied,
+  prepareEachValues,
+  previewAllEach,
+  registerEachHooks,
+  renderEach,
+  scheduleEachPreview,
+} from './models/container/each';
+import {
+  findScrollContainer,
+  getScrollRange,
+  pauseAutoScroll,
+  ScrollRuntime,
+  scrollPenBy,
+  scrollPenTo,
+  startAllAutoScroll,
+  startAutoScroll,
+  stopAllAutoScroll,
+  stopAutoScroll,
+} from './models/container/scroll';
 import { getLocalVars, getter, s8 } from './utils';
 import { isEffectiveVisible, resizeAnchor, updateConnectedLines } from './models/pen/service';
 
@@ -233,6 +257,8 @@ export class Meta2d extends HTMLElement {
   options: Options = structuredClone(defaultOptions);
 
   penMap: Map<string, Pen> = new Map();
+  // each 循环容器运行时表（$item / $index / $length），不保存、不进历史
+  eachRuntime = new EachRuntime();
   // EventType.Message 消息名索引：key=消息名, value=[{penId, event}]
   messageEventMap: Map<string, Array<{ penId: string; event: Event }>> = new Map();
   componentElementMap: Map<string, HTMLElement> = new Map();
@@ -454,7 +480,7 @@ export class Meta2d extends HTMLElement {
     return this._inViewPenIdSet;
   }
   /** 惰性缓存；undefined = 集合已换、还没人查过 */
-  private _inViewPenIdSet: Set<string> | undefined = new Set();
+  _inViewPenIdSet: Set<string> | undefined = new Set();
 
   /** 整体替换视口集合，保持数组与 Set 一致 */
   setInViewPenIds(ids: string[]) {
@@ -501,9 +527,14 @@ export class Meta2d extends HTMLElement {
 
     // 剪贴板里就是完整的一份：选中图元连同全部子孙，先序（父在前）。
     // 先去掉祖先也被选中的图元，否则子图元可能排在父图元前面，粘贴后层级就不是「父在前」了。
-    const add: Pen[] = getAllPens(this.penMap, outermostPens(this.penMap, this.activePens)).map((pen) =>
-      structuredClone(pen),
-    );
+    const add: Pen[] = getAllPens(this.penMap, outermostPens(this.penMap, this.activePens)).map((pen) => {
+      const copy = structuredClone(pen);
+      // 滚动位置、each 实例表是运行时状态，粘贴出来的容器重新生成
+      delete copy.scrollOffset;
+      delete copy.eachView;
+      delete copy.eachHover;
+      return copy;
+    });
 
     if (!this.activeBoundary.pivot) {
       this.activeBoundary.pivot = {
@@ -707,7 +738,11 @@ export class Meta2d extends HTMLElement {
     // 监听所有 emitter 事件，将消息名匹配的 EventType.Message 事件派发给对应 pen
     // 索引由 initMessageEvents() 在 open() 后建立，避免每次 emit 全量遍历 penMap
     this.emitter.on('*', this.dispatchMessageEvents);
+    // each 编辑态预览：等编辑操作的补丁回声写回 penMap 后再刷新
+    this.emitter.on('patchApplied', this.handleEachPatchApplied);
   }
+
+  private handleEachPatchApplied = (e?: { seq?: number }) => onEachPatchApplied.call(this, e?.seq);
 
   private initLocale() {
     this.removeLocaleListener = onLocaleChange((locale, translations) => this.updateLocale(locale, translations));
@@ -988,6 +1023,8 @@ export class Meta2d extends HTMLElement {
 
   private registerDefault() {
     registerSvgDraws(this, penDefines);
+    // each 实例的鼠标钩子（命中、悬停、点击），见 models/container/each.ts
+    registerEachHooks();
     for (const item of penDefines) {
       registeredPenTypes.add(item.type);
       if (item.defaultAnchorFn) {
@@ -1619,6 +1656,16 @@ export class Meta2d extends HTMLElement {
     if (animatePens.length) {
       this.startAnimate(animatePens);
     }
+    // 打开图纸时：上一张图纸的 each 运行时数据、滚动位置、自动滚动作废；运行态直接生成实例表并开始播放
+    this.eachRuntime.clear();
+    this.scrollOffsets.clear();
+    this.scrollRuntime.autoScrolls.clear();
+    if (this.options.mode === Mode.Run) {
+      expandAllEach.call(this);
+      startAllAutoScroll.call(this);
+    } else {
+      previewAllEach.call(this);
+    }
     this.emitter.emit('opened');
   }
 
@@ -2122,15 +2169,37 @@ export class Meta2d extends HTMLElement {
     const pens = Array.from(this.penMap.values()).sort((a, b) => a.index - b.index);
     const referencedVectors = this.collectReferencedVectors(pens);
     referencedVectors && (data.vectors = referencedVectors);
+    const eachRuntime = this.eachRuntime;
     for (const pen of pens) {
-
       // 克隆图元对象，避免修改 penMap 中的原始数据
       const clonedPen = structuredClone(pen);
       delete clonedPen.index;
+      // each 实例表是运行时状态，不保存；模板还原展开前的可见性
+      delete clonedPen.eachView;
+      delete clonedPen.eachHover;
+      if (eachRuntime.templateVisible.has(pen.id)) {
+        const visible = eachRuntime.templateVisible.get(pen.id);
+        visible === undefined ? delete clonedPen.visible : (clonedPen.visible = visible);
+      }
+      // 滚动容器内的图元：坐标还原到未滚动的位置
+      if (this.scrollOffsets.size) {
+        let ox = 0;
+        let oy = 0;
+        for (let p = this.penMap.get(pen.parentId); p; p = this.penMap.get(p.parentId)) {
+          const s = this.scrollOffsets.get(p.id);
+          s && ((ox += s.x), (oy += s.y));
+        }
+        if (ox || oy) {
+          translateRect(clonedPen, ox, oy);
+          clonedPen.textBox && translateRect(clonedPen.textBox, ox, oy);
+        }
+      }
       // 删除临时计算属性，不导出
       if (clonedPen.calculative) {
         delete clonedPen.calculative;
       }
+      // 滚动位置是运行时状态（给 render 画滚动条用），不保存
+      delete clonedPen.scrollOffset;
 
       // 其他清理
       // ...
@@ -2303,6 +2372,17 @@ export class Meta2d extends HTMLElement {
       this.componentElementMap.forEach((elem, id) => {
         this.setElementStyle(elem, this.penMap.get(id));
       });
+      // each 循环容器 / 自动滚动：进入运行态先去掉编辑态预览，再生成运行态实例表并开始播放；
+      // 回到编辑态停止播放、清掉实例表，再生成编辑态预览
+      if (o.mode === Mode.Run) {
+        collapseAllEach.call(this);
+        expandAllEach.call(this);
+        startAllAutoScroll.call(this);
+      } else {
+        stopAllAutoScroll.call(this);
+        collapseAllEach.call(this);
+        previewAllEach.call(this);
+      }
     }
 
     this.calcWorker.postMessage({
@@ -2742,8 +2822,15 @@ export class Meta2d extends HTMLElement {
     if (this.actionIndex >= -1 && this.actionIndex < this.actions.length - 1) {
       this.actions.splice(this.actionIndex + 1);
     }
-    this.actions.push(structuredClone(action));
+    // each 实例表不进历史：撤销 / 重做后由预览刷新重新生成
+    const record = structuredClone(action);
+    for (const pen of [...(record.add || []), ...(record.remove || []), ...(record.beforeUpdate || []), ...(record.update || [])]) {
+      delete pen.eachView;
+      delete pen.eachHover;
+    }
+    this.actions.push(record);
     ++this.actionIndex;
+    scheduleEachPreview.call(this);
   }
 
   /** 提交包含增删改的一个编辑事务，保留调用方已分配的 ID 和图层顺序。 */
@@ -2807,6 +2894,7 @@ export class Meta2d extends HTMLElement {
         });
       }
       this.emitter.emit('undo', { action });
+      scheduleEachPreview.call(this);
     }
   }
 
@@ -2840,6 +2928,7 @@ export class Meta2d extends HTMLElement {
         });
       }
       this.emitter.emit('redo', { action });
+      scheduleEachPreview.call(this);
     }
   }
 
@@ -3316,6 +3405,61 @@ export class Meta2d extends HTMLElement {
     }
   }
 
+  // ---------------- 滚动容器（scroll / each） ----------------
+  // 逻辑在 models/container/scroll.ts，这里只保留状态和对外方法。
+  // scrollOffsets：每个容器已滚动的距离，保存时据此把子孙坐标还原到未滚动的位置。不保存、不进历史
+  scrollOffsets = new Map<string, { x: number; y: number }>();
+  scrollRuntime = new ScrollRuntime();
+  // 运行态拖动滚动：按下时的容器和上一次鼠标位置（屏幕像素）；moved 为 true 时松手不触发点击
+  scrollDrag?: { id: string; x: number; y: number; moved: boolean };
+  scrollDragMoved = false;
+  // 上一次滚轮滚动的容器 id：滚动会改子图元几何，hover 被清空后异步重新拾取，这段空档里滚轮沿用它（见 handleWheel）
+  wheelScrollId?: string;
+
+  /** 图元自身或最近的祖先滚动容器 */
+  findScrollContainer(pen?: Pen): Pen | undefined {
+    return findScrollContainer.call(this, pen);
+  }
+
+  /** 可滚动范围：按子图元未滚动时的外接矩形与容器视口比较 */
+  getScrollRange(pen: Pen) {
+    return getScrollRange.call(this, pen);
+  }
+
+  /**
+   * 滚动容器滚动到指定位置（相对未滚动时的距离，像素），超出范围自动截断。
+   * 不叫 scrollTo：Meta2d 继承 HTMLElement，不能覆盖 DOM 自带的 scrollTo / scrollBy
+   * @returns 是否发生了滚动
+   */
+  scrollPenTo(target: string | Pen, x?: number, y?: number): boolean {
+    return scrollPenTo.call(this, target, x, y);
+  }
+
+  /** 滚动容器在当前位置上滚动一段距离（顺带暂停自动滚动） */
+  scrollPenBy(target: string | Pen, dx: number, dy: number): boolean {
+    return scrollPenBy.call(this, target, dx, dy);
+  }
+
+  /** 开始自动滚动（仅运行态、配置了 scroll.autoplay.enable 时） */
+  startAutoScroll(target: string | Pen) {
+    startAutoScroll.call(this, target);
+  }
+
+  /** 停止自动滚动（保留当前滚动位置） */
+  stopAutoScroll(id: string) {
+    stopAutoScroll.call(this, id);
+  }
+
+  /** 暂停自动滚动 resumeDelay 毫秒 */
+  pauseAutoScroll(id: string) {
+    pauseAutoScroll.call(this, id);
+  }
+
+  /** 按当前数据重新生成 each 容器的实例表（逻辑在 models/container/each.ts） */
+  renderEach(each: Pen, preview = false, triggers = true) {
+    renderEach.call(this, each, preview, triggers);
+  }
+
   /** 收到 render 的 PatchRendered（见 meta2d-message.onPatchRendered） */
   onQueuePatchRendered(seqs: number[]) {
     for (const seq of seqs) {
@@ -3413,7 +3557,7 @@ export class Meta2d extends HTMLElement {
     this.updateActiveBoundary([...partial.update, ...updatePens]);
   }
 
-  private updateActiveBoundary(update: Pen[]) {
+  updateActiveBoundary(update: Pen[]) {
     if (this.options.mode !== Mode.Edit || !this.activePens?.length) {
       return;
     }
@@ -3487,6 +3631,9 @@ export class Meta2d extends HTMLElement {
     if (!oldPenMap.size) {
       return;
     }
+
+    // each 循环容器：运行态按 updateMode 合并 data、重新生成实例表；编辑态刷新预览
+    prepareEachValues.call(this, oldPenMap);
 
     // setValue 修改组合图元的 flipX/flipY 时，组合节点本身不会绘制，必须把
     // 镜像变换递归应用到全部子孙。这里先完成几何变换并记录完整补丁，再让
@@ -3584,7 +3731,12 @@ export class Meta2d extends HTMLElement {
         const child = this.penMap.get(id);
         if (!child) continue;
         const childValue: IValue = { id: child.id };
-        if (hasGeometryUpdate) {
+        if (hasGeometryUpdate && !angle && isClipContainer(pen)) {
+          // 滚动容器：子图元保持自身尺寸，只跟着视口左上角平移；容器比内容小时由滚动查看
+          const c = pen.container;
+          childValue.x = child.x + newRect.x + newRect.width * c.x - pen.x - pen.width * c.x;
+          childValue.y = child.y + newRect.y + newRect.height * c.y - pen.y - pen.height * c.y;
+        } else if (hasGeometryUpdate) {
           const start = { x: child.x, y: child.y };
           const end = { x: child.x + child.width, y: child.y + child.height };
           // 复用锚点的矩形映射；原组合宽或高为零时只平移该轴，避免产生无穷值。

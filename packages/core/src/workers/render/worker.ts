@@ -4,6 +4,8 @@ import { penDefines } from '../../diagrams';
 import { setVectors } from '../../models/vector/store';
 import { onVectorImageLoad } from '../../diagrams/base/vector';
 import { fillDefaultAnchors } from '../../diagrams/base';
+import { setEachDrawHost } from '../../diagrams/base/each';
+import { renderScrollbar } from './scrollbar';
 import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
   lineAnimationArrow,
@@ -30,6 +32,8 @@ import {
   expandRect,
   flipRender,
   getAllChildren,
+  getAncestorClipRects,
+  isClipContainer,
   getFont,
   getRectOfPoints,
   GradientType,
@@ -323,6 +327,8 @@ function registerDefault() {
   }
 }
 registerDefault();
+// each 按实例表绘制模板：需要 render 的 penMap 和绘制函数（penMap 打开图纸时会整体替换，用 getter 取）
+setEachDrawHost({ penMap: () => penMap, renderPens: (ctx, pens) => renderPens(ctx, pens) });
 
 function onInit(e: MessageEvent) {
   options = e.data.options || {};
@@ -1935,7 +1941,6 @@ function applyPatchState(d: any) {
     item.text && calcTextRect(item);
     trackInkPad(item);
   });
-
 }
 
 function onPatchBody(e: MessageEvent) {
@@ -2019,6 +2024,7 @@ function onPatchBody(e: MessageEvent) {
     auditPatch(e.data);
   }
 }
+
 
 function onDragPens(e: MessageEvent) {
   dragging = true;
@@ -2435,6 +2441,7 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
     ctx.clip();
   }
 
+  const scrollbarPens = new Set<Pen>();
   for (const pen of pens) {
     if (!isEffectiveVisible(pen, penMap)) {
       continue;
@@ -2471,6 +2478,21 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
     }
 
     ctx.save();
+
+    // 滚动容器 / each 容器：子孙只在容器视口内显示（编辑态同样裁剪，所见即所得）
+    const clipRects = pen.parentId ? getAncestorClipRects(pen, penMap) : undefined;
+    // 记下本次画到的滚动容器（自身或祖先），全部图元画完后在上面画滚动条
+    isClipContainer(pen) && scrollbarPens.add(pen);
+    if (clipRects) {
+      for (let p = penMap.get(pen.parentId); p; p = p.parentId ? penMap.get(p.parentId) : undefined) {
+        isClipContainer(p) && scrollbarPens.add(p);
+      }
+      for (const r of clipRects) {
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.width, r.height);
+        ctx.clip();
+      }
+    }
 
     pen.fillStyles = undefined;
     // 图片和 GIF 保持默认透明，只使用图元显式配置的背景及状态背景。
@@ -2701,6 +2723,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
 
     ctx.restore();
   }
+
+  scrollbarPens.forEach((pen) => renderScrollbar(ctx, pen, penMap));
 
   ctx.restore();
 

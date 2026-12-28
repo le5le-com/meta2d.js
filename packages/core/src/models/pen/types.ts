@@ -41,6 +41,96 @@ export interface PenFit {
   bottomOffset?: number;
 }
 
+// each 循环容器：字段映射，把 $item 上的字段写入模板内某个图元的属性
+export interface EachBinding {
+  penTag?: string; // 模板内图元的 tag（推荐）或 id；不填表示模板根图元
+  prop: string; // 要写入的图元属性，如 text、color、background、value、image
+  field: string; // 相对 $item 的路径，支持 'device.name'、'list.0.v'、'list[0].v'
+}
+
+// each 循环容器配置。排布复用容器自身的 layout（FlexLayout）
+export interface EachConfig {
+  template?: string; // 模板图元 id（容器唯一的子图元）
+  data?: Record<string, unknown>[]; // 数组数据，运行时由 setValue / 数据源写入
+  key?: string; // 唯一标识字段名，updateMode 为 merge 时按它合并数据
+  limit?: number; // 最多显示条数，0 / 不填表示不限制
+  offset?: number; // 起始下标
+  page?: number; // 分页器联动：页码，从 1 开始；和 pageSize 同时设置时优先于 offset / limit
+  pageSize?: number;
+  item?: {
+    width?: number; // 每项固定宽度
+    height?: number; // 每项固定高度
+    columns?: number; // 每行列数，优先于 width
+  };
+  bindings?: EachBinding[];
+  updateMode?: 'replace' | 'merge' | 'append' | 'prepend'; // 写入 data 时的更新方式，默认 replace
+  maxLength?: number; // append / prepend 时保留的最大条数
+}
+
+/**
+ * each 实例化渲染：不复制图元，render 按实例表把模板子树平移后各画一遍。
+ * 偏移相对模板根图元当前位置，模板跟着滚动平移时实例一起移动
+ */
+export interface EachInstance {
+  index: number; // 数据下标（$index）
+  dx: number;
+  dy: number;
+  props?: Record<string, Record<string, unknown>>; // 模板图元 id → 本项覆盖的属性（字段映射、模板表达式、状态动作）
+}
+
+export interface EachView {
+  template: string; // 模板根图元 id
+  // 第 1 项（模板根）未滚动时的位置。实例按它减去容器 scrollOffset 定位，不依赖模板根的实时坐标
+  x: number;
+  y: number;
+  items: EachInstance[]; // 编辑态不含第 1 项（模板自己显示）；无缝循环时末尾追加一份
+}
+
+/** each 悬停的实例图元：items 中的位置 + 模板图元 id */
+export interface EachHover {
+  k: number;
+  penId: string;
+}
+
+/** 实例视图对象（主线程）上的数据项信息 */
+export interface EachInstanceInfo {
+  eachId: string;
+  index: number; // $index
+  item: unknown; // $item
+}
+
+// 滚动容器配置（each 容器也可以带此配置实现滚动）
+export interface ScrollConfig {
+  direction?: 'vertical' | 'horizontal' | 'both'; // 手动滚动方向，默认 vertical
+  content?: {
+    auto?: boolean; // 按子图元外接矩形自动计算内容区，默认 true
+    width?: number;
+    height?: number;
+  };
+  scrollX?: number; // 当前滚动位置（像素），运行时状态
+  scrollY?: number;
+  wheel?: boolean; // 允许滚轮，默认 true
+  drag?: boolean; // 允许拖拽内容滚动，默认 false
+  scrollbar?: {
+    show?: 'always' | 'none';
+    size?: number;
+    color?: string;
+    trackColor?: string;
+    radius?: number;
+  };
+  autoplay?: {
+    enable?: boolean;
+    direction?: 'up' | 'down' | 'left' | 'right';
+    mode?: 'continuous' | 'step';
+    speed?: number; // px/s
+    step?: number | 'item' | 'page'; // step 模式每次滚动的距离
+    interval?: number; // step 模式每次停顿 ms
+    loop?: 'seamless' | 'restart' | 'alternate' | 'none';
+    pauseOnHover?: boolean;
+    resumeDelay?: number; // 手动滚动后恢复自动滚动的延迟 ms
+  };
+}
+
 // SetValue 方法参数类型
 export type IValue = { id?: string; tag?: string; [key: string]: any };
 
@@ -103,6 +193,8 @@ export enum EventType {
   Change,
   Submit,
   Reset,
+  ScrollEnd, // 滚动容器 / each 容器滚动到底部（或最右）
+  LoopEnd, // 自动滚动完成一轮
 }
 
 export interface Bind {
