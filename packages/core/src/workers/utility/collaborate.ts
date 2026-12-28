@@ -653,13 +653,16 @@ function connectRoom(e: MessageEvent, generation: number) {
   const socket = new WebSocket(url);
   client = socket;
 
-  socket.onmessage = (e) => {
-    self.postMessage({
-      action: WorkerMessage.MessageCallback,
-      type: 'collaborater',
-      msgs: e.data,
-    });
-  };
+  // 静默入房只保持在线状态，不把收到的消息转发给主线程
+  if (!e.data.silent) {
+    socket.onmessage = (e) => {
+      self.postMessage({
+        action: WorkerMessage.MessageCallback,
+        type: 'collaborater',
+        msgs: e.data,
+      });
+    };
+  }
 
   socket.onclose = () => {
     // 旧连接或旧房间的事件不能影响当前连接。

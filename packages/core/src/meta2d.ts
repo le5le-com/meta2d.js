@@ -2039,12 +2039,13 @@ export class Meta2d extends HTMLElement {
     }
   }
 
-  joinRoom(url: string, readonly?: boolean) {
+  // silent：仅入房让其他成员看到自己，不接收实时编辑和成员消息
+  joinRoom(url: string, readonly?: boolean, silent?: boolean) {
     resetCollaborateColors();
     this.collaboratePointers.clear();
     this.hoverWorker?.postMessage({ action: WorkerMessage.Collaborate, clear: true });
     this.collaborate = true;
-    this.utilityWorker.postMessage({ action: WorkerMessage.JoinRoom, url, readonly });
+    this.utilityWorker.postMessage({ action: WorkerMessage.JoinRoom, url, readonly, silent });
   }
 
   // 退出当前协作房间（切换页面等场景），不会自动重连
