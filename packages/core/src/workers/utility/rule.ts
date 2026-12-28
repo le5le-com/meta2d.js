@@ -62,10 +62,9 @@ export function renderRule(
     ctx.fillRect(0, 0, ruleSize, logicalHeight);
   }
 
-  if (rule.areaEnable) {
-    // 有选中图元时高亮选中区域，否则高亮画布区域（无固定画布尺寸时不绘制）
-    const area = activeRect || (data.width && data.height ? { x: 0, y: 0, width: data.width, height: data.height } : undefined);
-    area && drawRuleArea(area, data.x ?? 0, data.y ?? 0, scale, ruleSize, logicalWidth, logicalHeight, rule.areaColor);
+  // 仅在有选中图元时高亮选中区域
+  if (rule.areaEnable && activeRect) {
+    drawRuleArea(activeRect, data.x ?? 0, data.y ?? 0, scale, ruleSize, logicalWidth, logicalHeight, rule.areaColor);
   }
 
   ctx.strokeStyle = rule.color || RuleLineColor;

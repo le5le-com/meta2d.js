@@ -34,7 +34,7 @@ export interface Options {
     hoverTextColor?: string; // 实时刻度线的刻度值文字颜色，默认 #FF8870
     /** 参考线拖动方式：canvas 画布任意位置可抓取拖动；rule 仅在标尺区域可抓取拖动。默认 canvas */
     guidelineDragMode?: 'canvas' | 'rule';
-    areaEnable?: boolean; // 是否在标尺上高亮画布区域 / 选中图元区域
+    areaEnable?: boolean; // 是否在标尺上高亮选中图元区域
     areaColor?: string; // 标尺区域高亮颜色，默认 #4583ff33
   };
   scroll?: boolean;
