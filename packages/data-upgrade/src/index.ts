@@ -1,4 +1,4 @@
-import { intPenCoordinates, Meta2dData } from '@meta2d/core';
+import { intPenCoordinates, Meta2dData, PenCategory } from '@meta2d/core';
 import { buildMeta2dData, linkSendData } from './canvas';
 import { convertPens } from './pen';
 import { convertFits } from './fits';
@@ -20,7 +20,9 @@ export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted) {
   // 1.0 自适应区域转成 2.0 透明容器，需在图元转换（绝对坐标、2.0 格式）之后执行
   const items: UnconvertedItem[] = [];
   const report = onUnconverted ?? ((item) => items.push(item));
-  const result = buildMeta2dData(data, convertFits(data, convertPens(data.pens, report)), report);
+  const pens = convertPens(data.pens, report);
+  setLineColor(data, pens);
+  const result = buildMeta2dData(data, convertFits(data, pens), report);
   logUnconverted(items, data.name);
   return result;
 }
@@ -43,6 +45,24 @@ export function componentsUpgrade(source: any, onUnconverted?: ReportUnconverted
   logUnconverted(items, data.name);
   data.version = '2.0.0';
   return data;
+}
+
+/** 1.0 连线没有设置颜色时使用图纸的 lineColor，2.0 没有该字段，直接写入连线。 */
+function setLineColor(data: any, pens: any[]) {
+  if (!data.lineColor) {
+    return;
+  }
+  pens.forEach((pen) => {
+    if (pen.category !== PenCategory.Line || pen.color || pen.lineGradient) {
+      return;
+    }
+    // 2.0 文字颜色会优先沿用 color，1.0 不受 lineColor 影响，需保持原来的文字颜色
+    const textColor = data.textColor || data.color;
+    if (pen.text && !pen.textColor && textColor) {
+      pen.textColor = textColor;
+    }
+    pen.color = data.lineColor;
+  });
 }
 
 function calcCoordinates(data: any, pens: any[]) {

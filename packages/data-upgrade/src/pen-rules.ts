@@ -1,5 +1,6 @@
 import { InputMode, Pen, TextDecoration, TextVertical, TextWrap, TextAlign } from '@meta2d/core';
-import { renameKey } from './props';
+import { convertIconGradient } from './gradient';
+import { convertProps, renameKey } from './props';
 import { ReportField } from './report';
 import { upgradeScript } from './script';
 
@@ -205,7 +206,7 @@ const converRules: PenRule[] = [
   {
     target: 'tooltipJs',
     source: 'titleFnJs',
-    transform: (pen: any, report) => upgradeScript(pen.titleFnJs, report, 'titleFnJs'),
+    transform: (pen: any) => upgradeScript(pen.titleFnJs),
   },
   {
     target: 'borderRadius',
@@ -360,11 +361,47 @@ const converRules: PenRule[] = [
   },
   { target: 'textAutoSize', source: 'textAutoAdjust' },
   {
+    // 1.0 小于 1 表示图元宽度的比例，且不小于字号；2.0 单位为像素
+    target: 'textWidth',
+    source: 'textWidth',
+    transform: (pen: any) =>
+      pen.textWidth > 0 && pen.textWidth < 1
+        ? Math.max(pen.textWidth * pen.width, pen.fontSize || 12)
+        : pen.textWidth,
+  },
+  {
+    target: 'textHeight',
+    source: 'textHeight',
+    transform: (pen: any) =>
+      pen.textHeight > 0 && pen.textHeight < 1 ? pen.textHeight * pen.height : pen.textHeight,
+  },
+  {
+    target: 'iconAlign',
+    source: 'iconAlign',
+    transform: (pen: any, report) => convertProps({ iconAlign: pen.iconAlign }, report).iconAlign,
+  },
+  {
+    // iconType 为 1、2 时才启用渐变，否则使用 iconColor
+    target: 'iconGradient',
+    source: 'iconType',
+    transform: (pen: any, report) => {
+      if (pen.iconType !== 1 && pen.iconType !== 2) {
+        return undefined;
+      }
+      const gradient = convertIconGradient(pen.iconGradientColors, pen.iconType === 2, pen.iconGradientRadius);
+      if (!gradient) {
+        report('iconGradientColors', '图标渐变缺失或无法解析，已改为纯色');
+      }
+      return gradient;
+    },
+  },
+  {
     target: 'input',
     source: 'input',
     transform: (pen: any) => {
       if (pen.input) {
-        if (pen.type === 'number') {
+        // inputType 保留，2.0 的输入框组件仍使用该字段
+        if (pen.inputType === 'number') {
           return InputMode.Number;
         } else {
           return InputMode.Text;
@@ -504,4 +541,6 @@ export function applyPenRules(newPen: any, pen: any, report: ReportField) {
       delete pen[rule.source];
     }
   }
+  delete pen.iconGradientColors;
+  delete pen.iconGradientRadius;
 }

@@ -26,6 +26,11 @@ import { ReportField, ReportUnconverted } from './report';
 // 提示函数是运行时缓存；升级只保留提示文字和脚本，由新版悬停时重新编译。
 const delProps = ['props','canvasLayer','zIndex', 'titleFn', 'tooltipFn'];
 
+/** 1.0 中始终平滑过渡的属性，不受 linear 影响。 */
+const geometryProps = ['x', 'y', 'width', 'height', 'rotate', 'scale'];
+/** 1.0 中数值也不平滑过渡的属性。 */
+const jumpProps = ['strokeType', 'bkType', 'showChild'];
+
 const convertFrames = (frames: any[], linear: boolean, pen: any, report: ReportField) => {
   return frames.map((item: any) => {
     const { duration, ...props } = deepClone(item);
@@ -35,12 +40,61 @@ const convertFrames = (frames: any[], linear: boolean, pen: any, report: ReportF
       transitional: Object.fromEntries(
         Object.keys(frame).map((key) => [
           key,
-          ['x', 'y', 'width', 'height', 'rotate', 'scale', 'opacity'].includes(key) ? (linear ?? true) : false,
+          geometryProps.includes(key) || (linear !== false && typeof frame[key] === 'number' && !jumpProps.includes(key)),
         ]),
       ),
       properties: frame,
       timingFunction: undefined,
     };
+  });
+};
+
+/** 2.0 从图元当前值开始过渡，没有初始值会算出 NaN：有明确默认值的补上，其他属性改为直接变化。 */
+const checkTransitional = (pen: any) => {
+  const defaults: Record<string, number> = { opacity: 1, rotate: 0 };
+  pen.animations?.forEach((animation: any) => {
+    animation.frames?.forEach(({ transitional }: any) => {
+      Object.keys(transitional).forEach((key) => {
+        // x、y、scale 的初始值由 2.0 播放器处理
+        if (!transitional[key] || ['x', 'y', 'scale'].includes(key) || typeof pen[key] === 'number') {
+          return;
+        }
+        if (key in defaults) {
+          pen[key] = defaults[key];
+        } else {
+          transitional[key] = false;
+        }
+      });
+    });
+  });
+};
+
+/** 将 1.0 的下一个动画名称转为 2.0 的序号，需在全部图元转换后执行。 */
+const linkNextAnimations = (pens: any[], onUnconverted?: ReportUnconverted) => {
+  pens.forEach((pen) => {
+    pen.animations?.forEach((animation: any) => {
+      const { next, nextAnimateName: name } = animation;
+      delete animation.nextAnimateName;
+      if (!next || !name) {
+        return;
+      }
+      const report = (reason: string) =>
+        onUnconverted?.({ penId: pen.id, penName: pen.type, field: 'nextAnimateName', reason });
+      const indexes = pens
+        .filter((item) => item.id === next || item.tags?.includes(next))
+        .map((item) => (item.animations ?? []).findIndex((el: any) => el.name === name));
+      const valid = [...new Set(indexes.filter((index) => index >= 0))];
+      if (!valid.length) {
+        // 与 1.0 一致：找不到指定动画时不播放，避免 2.0 改为播放第一个
+        delete animation.next;
+        report(`目标没有名为“${name}”的动画，已取消衔接`);
+        return;
+      }
+      animation.nextAnimation = valid[0];
+      if (valid.length > 1 || indexes.includes(-1)) {
+        report(`动画“${name}”在各目标图元中的序号不同，2.0 只能统一使用第 ${valid[0] + 1} 个`);
+      }
+    });
   });
 };
 
@@ -121,6 +175,9 @@ const lineAnimateNames: Record<number, string> = {
   [LineAnimationType.Element]: '代码',
 };
 
+/** 暂存下一个动画的名称，全部图元转换后由 linkNextAnimations 换成序号。 */
+type PendingAnimation = Animation & { nextAnimateName?: string };
+
 const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
   if (!pen.animations?.length) {
     if (!pen.type && pen.frames?.length) {
@@ -130,9 +187,10 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
           cycle: pen.animateCycle,
           keepAnimationState: pen.keepAnimateState,
           next: pen.nextAnimate,
+          nextAnimateName: pen.nextAnimateName,
           animate: 'custom',
           frames: convertFrames(pen.frames, pen.linear, pen, report),
-        },
+        } as PendingAnimation,
       ];
     } else if (pen.type && pen.lineAnimateType !== undefined) {
       const lineAnimation = convertLineAnimation(pen, pen, report);
@@ -144,8 +202,9 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
               cycle: pen.animateCycle,
               keepAnimationState: pen.keepAnimateState,
               next: pen.nextAnimate,
+              nextAnimateName: pen.nextAnimateName,
               animate: lineAnimateNames[lineAnimation.type] ?? 'custom',
-            },
+            } as PendingAnimation,
           ]
         : [];
     }
@@ -160,7 +219,7 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
       if (!lineAnimation) {
         return;
       }
-      const animation: Animation = {
+      const animation: PendingAnimation = {
         name: item.name,
         animate: lineAnimateNames[lineAnimation.type],
         lineAnimation,
@@ -169,6 +228,7 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
         keepAnimationState: item.keepAnimateState ?? pen.keepAnimateState,
         nextType: item.temType === 'id' ? TargetType.Pen : TargetType.Tag,
         next: item.nextAnimate ?? pen.nextAnimate,
+        nextAnimateName: item.nextAnimateName,
       };
       if (item.autoPlay) {
         // 前面可能有动画被跳过，需使用新数组中的序号
@@ -189,6 +249,7 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
         keepAnimationState: item.keepAnimateState,
         nextType: item.temType === 'id' ? TargetType.Pen : TargetType.Tag,
         next: item.nextAnimate,
+        nextAnimateName: item.nextAnimateName,
         animate: item.animate,
         frames: convertFrames(item.frames, item.linear, pen, report),
       };
@@ -207,6 +268,7 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
     'animateCycle',
     'keepAnimateState',
     'nextAnimate',
+    'nextAnimateName',
     'iframes',
     'linear',
     'lineAnimateType',
@@ -409,7 +471,7 @@ const transformActionPayload = (action: any, pen: any, report: ReportField): Pen
       return {
         type: action.action,
         payload: {
-          value: upgradeScript(action.value, report, 'events.JS'),
+          value: upgradeScript(action.value),
           params: action.params,
         },
       };
@@ -453,7 +515,7 @@ const transformActionPayload = (action: any, pen: any, report: ReportField): Pen
         payload: {
           datasource, // network → datasource 格式转换
           data: toSendData(action, pen, report, true),
-          callback: upgradeScript(action.callback, report, 'events.SendData.callback'),
+          callback: upgradeScript(action.callback),
         },
       };
     case PenActionType.PostMessage:
@@ -491,7 +553,7 @@ const transformActionPayload = (action: any, pen: any, report: ReportField): Pen
  */
 const transformWhere = (where: any, pen: any, report: ReportField): Condition[] | undefined => {
   if (where?.fnJs) {
-    return [{ type: ConditionType.Function, fn: upgradeScript(where.fnJs, report, 'events.where') }];
+    return [{ type: ConditionType.Function, fn: upgradeScript(where.fnJs) }];
   }
   if (!where?.comparison) {
     return where?.type ? undefined : [];
@@ -527,7 +589,7 @@ const transCondition = (condition: any, pen: any, report: ReportField, defaultKe
   if (condition.type === 'fn') {
     return {
       type: ConditionType.Function,
-      fn: upgradeScript(condition.fnJs, report, 'conditions'),
+      fn: upgradeScript(condition.fnJs),
     };
   }
 
@@ -805,9 +867,55 @@ const convertButton = (newPen: any, pen: any, isButton: boolean, oldBkType: numb
   delete pen.mouseDownValid;
 };
 
-const convertTablePlus = (newPen: Pen, pen: any): Set<string> => {
+/** 2.0 单元格样式支持的字段。 */
+const cellStyleProps = [
+  'color', 'textColor', 'background', 'fontSize', 'fontWeight', 'fontStyle', 'fontFamily', 'lineHeight', 'textAlign', 'textLeft',
+];
+
+/** 写入单元格样式；图纸中已有的单元格样式优先。 */
+const setCellStyle = (pen: any, row: number, col: number, style: any, report: ReportField) => {
+  const lost = Object.keys(style).filter((key) => !cellStyleProps.includes(key));
+  if (lost.length) {
+    report('data', `单元格（第 ${row + 1} 行第 ${col + 1} 列）的 ${lost.join('、')} 无法按单元格设置，需手动处理`);
+  }
+  const old = pen.styles.find((item: any) => item.row === row && item.col === col && !item.wheres);
+  if (old) {
+    Object.assign(old, { ...style, ...old });
+  } else {
+    // 放在最前：有条件样式时，2.0 在条件都不满足时使用第一项
+    pen.styles.unshift({ ...style, row, col });
+  }
+};
+
+/** 收集由列按钮生成的子图元及其后代。1.0 生成时会写入所在的行、列，没有行列信息的无法确认，保留。 */
+const collectColumnPens = (pen: any, columns: Set<number>, penMap: Map<string, any>, report: ReportField) => {
+  const ids = new Set<string>();
+  const visit = (id: string) => {
+    if (!ids.has(id)) {
+      ids.add(id);
+      penMap.get(id)?.children?.forEach(visit);
+    }
+  };
+  let unknown = false;
+  const children = Array.isArray(pen.children) ? pen.children : [];
+  children.forEach((id: string) => {
+    const child = penMap.get(id);
+    if (child?.row !== undefined && columns.has(child.col)) {
+      visit(id);
+    } else if (child && child.col === undefined) {
+      unknown = true;
+    }
+  });
+  if (unknown) {
+    report('children', '表格中有无法确认来源的子图元，已保留，可能与列按钮重复');
+  }
+  return ids;
+};
+
+const convertTablePlus = (pen: any, penMap: Map<string, any>, report: ReportField): Set<string> => {
   // 用于收集需要删除的子图元 ID
-  const childrenToDelete = new Set<string>();
+  let childrenToDelete = new Set<string>();
+  const buttonColumns = new Set<number>();
 
   // 仅处理滚动表格
   if (!pen.swiper || !pen.styles || !Array.isArray(pen.styles)) {
@@ -827,83 +935,85 @@ const convertTablePlus = (newPen: Pen, pen: any): Set<string> => {
       style.pens &&
       Array.isArray(style.pens) &&
       style.pens.length === 1 &&
-      !style.row // 确保没有 row 属性，即仅有 col
+      style.row === undefined // 确保没有 row 属性，即仅有 col
     ) {
       const colIndex = style.col;
       const penConfig = style.pens[0];
 
-      // 在对应的 column 中添加 type 和 rect
-      if (pen.columns[colIndex]) {
-        pen.columns[colIndex].type = 'button';
-        pen.columns[colIndex].rect = { ...penConfig };
+      // 没有对应的列配置时无法转成按钮列，保留原样式和子图元
+      if (!pen.columns[colIndex]) {
+        return;
       }
+      pen.columns[colIndex].type = 'button';
+      pen.columns[colIndex].rect = { ...penConfig };
+      buttonColumns.add(colIndex);
 
       // 从 style 中删除 pens 属性
       delete style.pens;
-
-      // 收集需要删除的 children
-      if (pen.children && Array.isArray(pen.children)) {
-        pen.children.forEach((childId: string) => {
-          childrenToDelete.add(childId);
-        });
-      }
     }
   });
 
-  // 如果找到了符合条件的 style，删除当前 pen 的 children 属性
-  if (childrenToDelete.size > 0) {
-    delete pen.children;
+  // 只删除已转成按钮列的子图元，其余保留
+  if (buttonColumns.size) {
+    childrenToDelete = collectColumnPens(pen, buttonColumns, penMap, report);
+    if (childrenToDelete.size) {
+      pen.children = pen.children.filter((id: string) => !childrenToDelete.has(id));
+      if (!pen.children.length) {
+        delete pen.children;
+      }
+    }
   }
 
   // 处理 data 中的对象格式数据
   if (pen.data && Array.isArray(pen.data)) {
-    // 用于存储每列的样式映射：colIndex -> Map<text, styleConfig>
-    const columnStyleMaps: Map<number, Map<string, any>> = new Map();
+    // 每列按文字分组：colIndex -> Map<text, 使用该文字的单元格>
+    const columnCells = new Map<number, Map<any, { row: number; style?: any }[]>>();
+    // 2.0 的样式行号包含表头；未配置列标题时，数据第一行就是表头
+    const firstColumn = pen.columns[0];
+    const headerFromData = !firstColumn || (firstColumn.text === undefined && firstColumn.type !== 'selection');
+    const rowOffset = pen.colHeaders && !headerFromData ? 1 : 0;
 
-    // 遍历所有行数据
-    pen.data.forEach((row: any[]) => {
+    pen.data.forEach((row: any[], rowIndex: number) => {
       if (!Array.isArray(row)) {
         return;
       }
 
       row.forEach((cell: any, colIndex: number) => {
-        // 检查是否为对象且包含 text 属性
-        if (cell && typeof cell === 'object' && cell.text !== undefined) {
-          // 先删除 visible 属性
-          if (cell.visible !== undefined) {
-            delete cell.visible;
+        let text = cell;
+        let style: any;
+        if (cell && typeof cell === 'object') {
+          if (cell.text === undefined) {
+            return;
           }
-
-          // 提取样式配置（排除 text 字段）
-          const styleConfig: any = {};
-          Object.keys(cell).forEach((key) => {
-            if (key !== 'text') {
-              styleConfig[key] = cell[key];
-            }
-          });
-
-          // 只有当存在样式配置时才处理（不处理只有 text 的情况）
-          if (Object.keys(styleConfig).length > 0) {
-            const textValue = cell.text;
-
-            // 初始化该列的样式映射
-            if (!columnStyleMaps.has(colIndex)) {
-              columnStyleMaps.set(colIndex, new Map());
-            }
-
-            const styleMap = columnStyleMaps.get(colIndex)!;
-
-            // 存储该文本值对应的样式
-            styleMap.set(textValue, styleConfig);
-
-            // 将单元格替换为纯文本
-            row[colIndex] = textValue;
-          } else {
-            // 只有 text 属性，直接替换为文本值
-            row[colIndex] = cell.text;
-          }
+          const { text: cellText, visible, ...rest } = cell;
+          text = cellText;
+          style = Object.keys(rest).length ? rest : undefined;
+          // 将单元格替换为纯文本
+          row[colIndex] = text;
         }
+        if (!columnCells.has(colIndex)) {
+          columnCells.set(colIndex, new Map());
+        }
+        const cells = columnCells.get(colIndex);
+        cells.has(text) || cells.set(text, []);
+        cells.get(text).push({ row: rowIndex + rowOffset, style });
       });
+    });
+
+    // 同列同文字的样式都相同才能按文字生成函数，否则（或列上已有函数时）逐个写入单元格样式
+    const columnStyleMaps = new Map<number, Map<any, any>>();
+    columnCells.forEach((textMap, colIndex) => {
+      const styleMap = new Map<any, any>();
+      const column = pen.columns[colIndex];
+      textMap.forEach((cells, text) => {
+        const same = new Set(cells.map((item) => JSON.stringify(item.style))).size === 1;
+        if (same && column && !column.fnJs) {
+          cells[0].style && styleMap.set(text, cells[0].style);
+          return;
+        }
+        cells.forEach((item) => item.style && setCellStyle(pen, item.row, colIndex, item.style, report));
+      });
+      columnStyleMaps.set(colIndex, styleMap);
     });
 
     // 为每个包含样式映射的列生成 fnJs
@@ -1119,6 +1229,9 @@ export function convertPens(pens: any[], onUnconverted?: ReportUnconverted) {
   // 用于收集所有需要删除的子图元 ID
   const allChildrenToDelete = new Set<string>();
 
+  // 用于按 ID 查找子图元；转换不会改动其中的行、列和 children
+  const penMap = new Map<string, any>(pens.map((pen) => [pen.id, pen]));
+
   const newPens: any[] = [];
   sortedPens.forEach(({ pen }, index) => {
     // 保留原方法对入参数组的原地排序行为，兼容忽略返回值的调用场景。
@@ -1128,7 +1241,7 @@ export function convertPens(pens: any[], onUnconverted?: ReportUnconverted) {
     const report: ReportField = (field, reason) =>
       onUnconverted?.({ penId: source.id, penName: source.name, field, reason });
     try {
-      newPens.push(convertPen(pen, report, allChildrenToDelete));
+      newPens.push(convertPen(pen, report, allChildrenToDelete, penMap));
     } catch (error) {
       // 单个图元出错不影响整张图纸
       report('pen', `转换失败，仅保留基础信息：${error instanceof Error ? error.message : error}`);
@@ -1137,10 +1250,17 @@ export function convertPens(pens: any[], onUnconverted?: ReportUnconverted) {
   });
 
   // 从 newPens 中过滤掉需要删除的子图元
-  return newPens.filter((pen) => !allChildrenToDelete.has(pen.id));
+  const result = newPens.filter((pen) => !allChildrenToDelete.has(pen.id));
+  linkNextAnimations(result, onUnconverted);
+  return result;
 }
 
-const convertPen = (pen: any, report: ReportField, allChildrenToDelete: Set<string>) => {
+const convertPen = (
+  pen: any,
+  report: ReportField,
+  allChildrenToDelete: Set<string>,
+  penMap: Map<string, any>,
+) => {
   const newPen: any = {};
   // 1.0 没有 customType 按钮标识：mouseDownValid 表示普通按钮，switch 表示状态按钮。
   const isButton = pen.mouseDownValid === true || pen.switch === true;
@@ -1151,7 +1271,7 @@ const convertPen = (pen: any, report: ReportField, allChildrenToDelete: Set<stri
   convertGradientColors(newPen, pen, report);
   applyPenRules(newPen, pen, report);
   convertButton(newPen, pen, isButton, oldBkType); // 按钮转换
-  const childrenToDelete = convertTablePlus(newPen, pen);
+  const childrenToDelete = convertTablePlus(pen, penMap, report);
   // 收集需要删除的子图元 ID
   childrenToDelete.forEach((id) => allChildrenToDelete.add(id));
   Object.assign(newPen, pen);
@@ -1162,6 +1282,7 @@ const convertPen = (pen: any, report: ReportField, allChildrenToDelete: Set<stri
   delProps.forEach((prop) => {
     delete newPen[prop];
   });
+  checkTransitional(newPen);
 
   return newPen;
 };

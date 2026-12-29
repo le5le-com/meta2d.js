@@ -28,7 +28,7 @@ export function buildMeta2dData(data: any, pens: Pen[], onUnconverted?: ReportUn
     maxScale: data.maxScale,
     disableTranslate: data.disableTranslate,
     disableScale: data.disableScale,
-    initJs: upgradeScript(data.initJs, report, 'initJs'),
+    initJs: upgradeScript(data.initJs),
     layoutBoxs: data.fits,
     template: data.template,
     theme: data.theme,
@@ -38,7 +38,7 @@ export function buildMeta2dData(data: any, pens: Pen[], onUnconverted?: ReportUn
     paths: data.paths,
     iconfonts: data.iconUrls,
     vectors: data.vectors,
-    dynamicComponents: convertDynamicComponents(data.dynamicComponents, report),
+    dynamicComponents: convertDynamicComponents(data.dynamicComponents),
   };
 }
 
@@ -77,14 +77,14 @@ export function linkSendData(pens: Pen[], datasources: Datasource[], onUnconvert
 }
 
 /** 定义格式与 2.0 相同，仅迁移代码中的旧接口。 */
-function convertDynamicComponents(components: any, report: ReportField) {
+function convertDynamicComponents(components: any) {
   if (!components) {
     return undefined;
   }
   return Object.fromEntries(
     Object.entries<any>(components).map(([name, def]) => [
       name,
-      { ...def, code: upgradeScript(def.code, report, `dynamicComponents.${name}`) },
+      { ...def, code: upgradeScript(def.code) },
     ]),
   );
 }

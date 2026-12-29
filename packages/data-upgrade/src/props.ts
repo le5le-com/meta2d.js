@@ -1,5 +1,5 @@
-import { ColorType, TextAlign, TextVertical, TextWrap } from '@meta2d/core';
-import { parseGradient } from './gradient';
+import { Align, ColorType, TextAlign, TextVertical, TextWrap } from '@meta2d/core';
+import { convertIconGradient, parseGradient } from './gradient';
 import { ReportField } from './report';
 
 /** 只改名、值不变的属性。 */
@@ -24,6 +24,20 @@ const enums: Record<string, { key: string; values: Record<string, any> }> = {
     key: 'textVertical',
     values: { top: TextVertical.Top, middle: TextVertical.Middle, bottom: TextVertical.Bottom },
   },
+  iconAlign: {
+    key: 'iconAlign',
+    values: {
+      center: Align.Center,
+      top: Align.Top,
+      bottom: Align.Bottom,
+      left: Align.Left,
+      right: Align.Right,
+      'left-top': Align.TopLeft,
+      'right-top': Align.TopRight,
+      'left-bottom': Align.BottomLeft,
+      'right-bottom': Align.BottomRight,
+    },
+  },
   whiteSpace: {
     key: 'textWrap',
     values: { 'pre-line': TextWrap.Line, nowrap: TextWrap.Nowrap, normal: TextWrap.Normal, 'break-all': TextWrap.Normal },
@@ -41,10 +55,10 @@ const valueProps = [
   'progressColor',
   'strokeType',
   'textType',
+  'iconType',
+  'iconGradientColors',
+  'iconGradientRadius',
 ];
-
-/** 1.0 改过名或取值方式变化的属性，供脚本检查使用。 */
-export const isOldProp = (key: string) => Object.hasOwn(renames, key) || valueProps.includes(key);
 
 /** 转换单独出现的属性名（绑定、条件、引用）。pen 为属性所属图元，未知时不传。 */
 export const renameKey = (key: string, report: ReportField, pen?: any): string => {
@@ -108,6 +122,17 @@ export const convertProps = (props: any, report: ReportField, pen?: any): any =>
   setGradient('progressGradientColors', 'progressColors', false);
   if (props.gradientRadius !== undefined && !result.gradient) {
     report('gradientRadius', '单独设置渐变半径无法转换，已忽略');
+  }
+
+  if (props.iconType === 0) {
+    result.iconGradient = null;
+  } else if (props.iconType !== undefined || props.iconGradientColors) {
+    const gradient = convertIconGradient(props.iconGradientColors, props.iconType === 2, props.iconGradientRadius);
+    if (gradient) {
+      result.iconGradient = gradient;
+    } else {
+      report('iconGradientColors', '图标渐变缺失或无法解析，已忽略');
+    }
   }
 
   // 2.0 没有线条、文字的渐变开关：0 表示清除渐变，其他值必须带有渐变内容
