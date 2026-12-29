@@ -63,6 +63,25 @@ export function lineAnimationDot(ctx: OffscreenCanvasRenderingContext2D, line: P
   ctx.setLineDash([0.1, line.length]);
 }
 
+/** 呼吸动画的光晕峰值，calc 计算重绘区域时使用同一个值 */
+export function getBreathShadowBlur(animation: LineAnimation) {
+  return Math.max(0, animation.shadowBlur ?? (animation.lineWidth || 6));
+}
+
+export function lineAnimationBreath(ctx: OffscreenCanvasRenderingContext2D, line: Pen, animation: LineAnimation) {
+  lineAnimationCommon(ctx, animation);
+
+  // 用连线动画的位置作为进度，整条线的线宽和光晕由弱变强，再恢复
+  const progress = line.length > 0 ? Math.max(0, Math.min(1, line.linePosition / line.length)) : 0;
+  const strength = (1 - Math.cos(2 * Math.PI * progress)) / 2;
+  const lineWidth = line.lineWidth ?? 1;
+  const maxLineWidth = Math.max(lineWidth, animation.lineWidth || 0);
+  ctx.lineWidth = lineWidth + (maxLineWidth - lineWidth) * strength;
+  ctx.shadowBlur = animation.shadow ? getBreathShadowBlur(animation) * strength : 0;
+  ctx.lineDashOffset = 0;
+  ctx.setLineDash([]);
+}
+
 export function lineAnimationArrow(ctx: OffscreenCanvasRenderingContext2D, line: Pen, animation: LineAnimation) {
   loopDrawElementOnLine(ctx, line, animation);
 }

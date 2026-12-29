@@ -10,6 +10,7 @@ import {
   Gradient,
   LineAnimation,
   LineAnimationType,
+  OrbitAnimation,
   Pen,
   PenAction,
   PenActionType,
@@ -32,9 +33,19 @@ const geometryProps = ['x', 'y', 'width', 'height', 'rotate', 'scale'];
 const jumpProps = ['strokeType', 'bkType', 'showChild'];
 
 const convertFrames = (frames: any[], linear: boolean, pen: any, report: ReportField) => {
+  // 1.0 的旋转、宽高每帧是增量，2.0 是目标值，需从图元初始值开始逐帧累加
+  const totals: Record<string, number> = { rotate: pen.rotate || 0, width: pen.width || 0, height: pen.height || 0 };
   return frames.map((item: any) => {
     const { duration, ...props } = deepClone(item);
     const frame = convertProps(props, report, pen);
+    Object.keys(totals).forEach((key) => {
+      // 未填写的保持不填；变量模板等非数值无法累加，保持原样
+      const value = typeof frame[key] === 'string' && frame[key].trim() ? Number(frame[key]) : frame[key];
+      if (Number.isFinite(value)) {
+        totals[key] += value;
+        frame[key] = totals[key];
+      }
+    });
     return {
       duration,
       transitional: Object.fromEntries(
@@ -125,8 +136,7 @@ const convertLineAnimation = (item: any, pen: any, report: ReportField): LineAni
     type = type[0];
   }
   if (type === BreathLineAnimate) {
-    report('lineAnimateType', '2.0 暂不支持呼吸动画，已改为水流动画');
-    type = LineAnimationType.Default;
+    type = LineAnimationType.Breath;
   }
   if (type !== CustomLineAnimate) {
     lineAnimation.type = type ?? LineAnimationType.Default;
@@ -173,6 +183,27 @@ const lineAnimateNames: Record<number, string> = {
   [LineAnimationType.Icon]: '图标',
   [LineAnimationType.Pen]: '图元',
   [LineAnimationType.Element]: '代码',
+};
+
+/** 转换环绕动画。1.0 没有速度时不播放，因此缺少速度按 0 处理。 */
+const convertOrbit = (item: any): OrbitAnimation => {
+  let speed = Number(item.speed) || 0;
+  if (speed > 0 && speed <= 0.1) {
+    // 1.0 旧配置为弧度/帧，5 档对应 0.012
+    speed = (speed / 0.012) * 5;
+  }
+  return {
+    target: item.orbitTargetId,
+    semiMajor: Number(item.semiMajor) || 180,
+    semiMinor: Number(item.semiMinor) || 80,
+    ellipseRotate: Number(item.ellipseRotate) || 0,
+    speed,
+    startAngle: Number(item.startAngle) || 0,
+    lookAtCenter: !!item.lookAtCenter,
+    showLine: !!item.showOrbitLine,
+    lineColor: item.orbitColor || '#42b98355',
+    lineWidth: Number(item.orbitLineWidth) || 1,
+  };
 };
 
 /** 暂存下一个动画的名称，全部图元转换后由 linkNextAnimations 换成序号。 */
@@ -238,11 +269,12 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
       newPen.animations.push(animation);
     });
   } else {
-    // 2.0 暂不支持没有帧的动画（如环绕动画），原样带入会在播放时报错
+    // 没有帧的动画无法播放；环绕动画本来就没有帧
+    const isValid = (item: any) => item.animate === 'orbit' || item.frames?.length;
     pen.animations
-      .filter((item: any) => !item.frames?.length)
+      .filter((item: any) => !isValid(item))
       .forEach((item: any) => report('animations', `动画“${item.name || item.animate || ''}”没有动画帧，已跳过`));
-    newPen.animations = pen.animations.filter((item: any) => item.frames?.length).map((item: any, index: number) => {
+    newPen.animations = pen.animations.filter(isValid).map((item: any, index: number) => {
       const animation = {
         name: item.name,
         cycle: item.animateCycle,
@@ -251,7 +283,9 @@ const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
         next: item.nextAnimate,
         nextAnimateName: item.nextAnimateName,
         animate: item.animate,
-        frames: convertFrames(item.frames, item.linear, pen, report),
+        ...(item.animate === 'orbit'
+          ? { orbit: convertOrbit(item) }
+          : { frames: convertFrames(item.frames, item.linear, pen, report) }),
       };
       if (item.autoPlay) {
         newPen.currentAnimation = index;

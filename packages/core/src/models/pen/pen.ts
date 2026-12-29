@@ -257,6 +257,21 @@ export interface Animation {
 
   // 节点图元的动画属性
   frames?: Frame[]; // 动画帧
+  orbit?: OrbitAnimation; // 环绕动画，设置后不使用动画帧
+}
+
+/** 环绕动画：节点沿椭圆轨道围绕目标图元运动 */
+export interface OrbitAnimation {
+  target?: string; // 目标图元 id，不能是自身或自身的子图元
+  semiMajor?: number; // 水平半轴，默认 180
+  semiMinor?: number; // 垂直半轴，默认 80
+  ellipseRotate?: number; // 椭圆旋转角度，默认 0
+  speed?: number; // 速度，默认 5（每秒约 0.72 弧度）。负数反向，0 不播放
+  startAngle?: number; // 起始角度，默认 0
+  lookAtCenter?: boolean; // 是否始终朝向中心，保留图元的初始旋转
+  showLine?: boolean; // 是否显示轨道线
+  lineColor?: string; // 轨道线颜色，默认 #42b98355
+  lineWidth?: number; // 轨道线宽度，默认 1
 }
 
 export interface Frame {

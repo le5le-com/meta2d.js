@@ -66,6 +66,7 @@ export enum LineAnimationType {
   Icon, // 图标
   Pen, // 画笔
   Element, // 元素
+  Breath, // 呼吸
 }
 
 export enum InputMode {

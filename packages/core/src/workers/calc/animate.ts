@@ -1,6 +1,6 @@
 import { WorkerMessage } from '../../types';
 import {
-  Animation, ConnectLine, Frame, Pen, PenCategory, Point, Rect, calcLineRect, patchClone,
+  Animation, ConnectLine, Frame, LineAnimationType, Pen, PenCategory, Point, Rect, calcLineRect, patchClone,
   resizeAnchor, scaleRect, updateConnectedLine, updateNodeLines,
 } from '../../models';
 import {
@@ -13,6 +13,7 @@ import {
 import { boundaryScan, getCells, getPensInPenBoundary, updatePenCell } from './pick';
 import { options, penMap, view, viewWorld } from './vars';
 import { probe } from '../../perf/probe';
+import { getBreathShadowBlur } from '../../diagrams/line/animate';
 
 let animateTimer: number | null = null;
 let lastAnimate = 0;
@@ -81,6 +82,7 @@ export interface Player {
   counter: number;
   lastTime: number;
   pausedAt?: number;
+  orbiting?: boolean; // 环绕动画是否已经开始移动
 
   connectedLines?: ConnectLine[];
 }
@@ -115,6 +117,11 @@ interface GroupAnimation {
 const groupNodes = new Map<string, GroupNode>();
 const groupAnimations = new Set<GroupAnimation>();
 
+/** 是否为会改变节点属性的动画（帧动画或环绕动画） */
+function isNodeAnimation(animation?: Animation) {
+  return !!(animation?.frames?.length || animation?.orbit);
+}
+
 /** 只在启动或父子关系变化时重建先序列表，重叠组合共享一份未动画的基准。 */
 function rebuildGroupAnimations(snapshots: Pen[] = []) {
   const previous = new Map(groupNodes);
@@ -125,7 +132,7 @@ function rebuildGroupAnimations(snapshots: Pen[] = []) {
       let root = id;
       let parent = penMap.get(id)?.parentId;
       while (parent && penMap.has(parent)) {
-        if (players[parent]?.animation?.frames?.length) root = parent;
+        if (isNodeAnimation(players[parent]?.animation)) root = parent;
         parent = penMap.get(parent).parentId;
       }
       // 已结束并保留的祖先仍参与子动画合成，直到这个组合内的播放器全部退出。
@@ -133,7 +140,7 @@ function rebuildGroupAnimations(snapshots: Pen[] = []) {
       if (oldRoot && penMap.has(oldRoot)) root = oldRoot;
       let ancestor = penMap.get(root)?.parentId;
       while (ancestor) {
-        if (players[ancestor]?.animation?.frames?.length) root = ancestor;
+        if (isNodeAnimation(players[ancestor]?.animation)) root = ancestor;
         ancestor = penMap.get(ancestor)?.parentId;
       }
       roots.add(root);
@@ -164,6 +171,7 @@ function rebuildGroupAnimations(snapshots: Pen[] = []) {
       retained.set(pen.id, node);
       tree.nodes.push(node);
       const player = players[pen.id] || node.held;
+      if (player?.animation?.orbit) tree.hasGeometry = true;
       for (const frame of player?.animation?.frames || []) {
         for (const key in frame.properties) {
           if (GroupStylePropSet.has(key)) keys.add(key);
@@ -448,6 +456,18 @@ export function onStartAnimate(e: MessageEvent) {
 
     if (pen.category === PenCategory.Line) {
       players[id].animation.lineAnimation.position = 0;
+    } else if (animation.orbit) {
+      if (!orbitSpeed(animation)) {
+        delete players[id];
+        continue;
+      }
+      const { x, y, rotate = 0 } = players[id].pen;
+      players[id].originalState = { x, y, rotate };
+      players[id].currentState = { x, y, rotate };
+      players[id].lastTime = performance.now();
+    } else if (!animation.frames?.length) {
+      // 没有动画帧，无法播放
+      delete players[id];
     } else {
       players[id].currentFrame = players[id].animation.frames[0];
       players[id].currentFrameIndex = 0;
@@ -594,6 +614,10 @@ export function rebaseAnimate(before: Pen | undefined, after: Pen) {
       }
     }
   }
+  if (player.animation?.orbit && after.rotate != undefined) {
+    // 停止时按最新的旋转恢复
+    player.originalState.rotate = after.rotate;
+  }
   for (const key of ['width', 'height', 'rotate'] as const) {
     if (after[key] != undefined) {
       (player.pen as any)[key] = after[key];
@@ -622,6 +646,19 @@ export function isAnimating(id: string) {
 export function updateAnimate(pen: Pen) {
   const player = players[pen.id];
   if (!player || !pen.animations?.length) {
+    return;
+  }
+
+  const orbitAnimation = pen.animations[player.currentAnimation];
+  if (player.animation?.orbit && orbitAnimation?.orbit) {
+    const oldSpeed = orbitSpeed(player.animation);
+    const speed = orbitSpeed(orbitAnimation);
+    if (speed) {
+      // 角度 = 速度 × 时间，速度变化后换算已播放时间，保持当前角度
+      const now = player.pausedAt ?? performance.now();
+      player.lastTime = now - ((now - player.lastTime) * Math.abs(oldSpeed)) / Math.abs(speed);
+    }
+    player.animation = orbitAnimation;
     return;
   }
 
@@ -718,6 +755,118 @@ function probeAnimSplit(tB: number) {
   frameProbeMs += performance.now() - tP;
 }
 
+/** 环绕动画的角速度（弧度/毫秒）：5 档为 0.012 弧度/帧，按每秒 60 帧换算 */
+function orbitSpeed(animation: Animation) {
+  return ((Number(animation.orbit.speed ?? 5) || 0) * 0.012 * 60) / 5 / 1000;
+}
+
+/** 环绕的目标图元。目标是自身或自身的子图元时无效，否则会越转越远 */
+function getOrbitTarget(player: Player) {
+  const target = penMap.get(player.animation.orbit.target);
+  for (let p = target; p; p = penMap.get(p.parentId)) {
+    if (p.id === player.pen.id) {
+      return undefined;
+    }
+  }
+  return target;
+}
+
+/** 环绕动画依赖目标的当前位置：先算其他动画，再按“目标在前”的顺序算环绕动画，互相环绕时每个只算一次 */
+function getPlayOrder() {
+  const ids = Object.keys(players);
+  if (!ids.some((id) => players[id].animation.orbit)) {
+    return ids;
+  }
+  const order = new Set(ids.filter((id) => !players[id].animation.orbit));
+  for (const id of ids) {
+    const chain: string[] = [];
+    let current = id;
+    while (players[current]?.animation.orbit && !order.has(current) && !chain.includes(current)) {
+      chain.push(current);
+      current = players[current].animation.orbit.target;
+    }
+    chain.reverse().forEach((item) => order.add(item));
+  }
+  return [...order];
+}
+
+/** 计算环绕动画的当前位置和旋转 */
+function updateOrbit(player: Player, now: number) {
+  const id = player.pen.id;
+  const target = getOrbitTarget(player);
+  const speed = orbitSpeed(player.animation);
+  if (!target || !speed) {
+    if (player.orbiting) {
+      // 播放中目标被删除或速度改为 0，恢复原位
+      stopPlayers([id]);
+    } else {
+      // 分批打开时目标可能还没加载，等它出现后再开始
+      player.lastTime = now;
+    }
+    return;
+  }
+  player.orbiting = true;
+
+  const { cycle, keepAnimationState, orbit, next, nextAnimation } = player.animation;
+  const maxAngle = cycle ? cycle * Math.PI * 2 : Infinity;
+  const moved = Math.max(0, now - player.lastTime) * speed;
+  const finished = Math.abs(moved) >= maxAngle;
+  const angle = ((orbit.startAngle || 0) * Math.PI) / 180 + (finished ? Math.sign(speed) * maxAngle : moved);
+  const rotation = ((orbit.ellipseRotate || 0) * Math.PI) / 180;
+  const ox = (orbit.semiMajor || 180) * Math.cos(angle);
+  const oy = (orbit.semiMinor || 80) * Math.sin(angle);
+  const offset = {
+    x: ox * Math.cos(rotation) - oy * Math.sin(rotation),
+    y: ox * Math.sin(rotation) + oy * Math.cos(rotation),
+  };
+  const center = { x: target.x + target.width / 2 + offset.x, y: target.y + target.height / 2 + offset.y };
+  let rotate = player.pen.rotate || 0;
+  if (orbit.lookAtCenter) {
+    // 图元顶部指向目标中心，图元自身的旋转作为固定偏移
+    rotate += (Math.atan2(-offset.x, offset.y) * 180) / Math.PI;
+  }
+
+  const node = groupNodes.get(id);
+  const parent = node?.parent?.transform;
+  if (parent) {
+    // 父组合也在播放动画：组合动画按未变换的坐标计算，需要把目标位置换算回去
+    const det = parent.a * parent.d - parent.b * parent.c;
+    if (det) {
+      const dx = center.x - parent.e;
+      const dy = center.y - parent.f;
+      center.x = (parent.d * dx - parent.c * dy) / det;
+      center.y = (parent.a * dy - parent.b * dx) / det;
+    }
+    if (orbit.lookAtCenter) {
+      rotate -= parent.rotate;
+    }
+  }
+
+  const reg = penMap.get(id) || player.pen;
+  const size = node?.base || reg;
+  // 播放中修改图元会让它先回到原位，以当前登记的位置作为上一帧，避免留下残影
+  player.lastState = { x: reg.x, y: reg.y, rotate: reg.rotate || 0 };
+  player.currentState = { x: center.x - size.width / 2, y: center.y - size.height / 2, rotate };
+
+  if (finished) {
+    if (keepAnimationState) {
+      updatedPens.push({ id, ...player.currentState });
+    } else {
+      player.currentState = { x: player.pen.x, y: player.pen.y, rotate: player.pen.rotate || 0 };
+    }
+    if (next) {
+      self.postMessage({ action: WorkerMessage.NextAnimation, idorTag: next, currentAnimation: nextAnimation ?? 0 });
+    }
+    delete players[id];
+    if (Object.keys(players).length === 0) {
+      cancalAnimation();
+    }
+    updateNodeProperties(player, pens, updatedPens);
+    return;
+  }
+  updateNodeProperties(player, pens);
+}
+
 function animate() {
   const now = performance.now();
 
@@ -745,8 +894,8 @@ function animate() {
       Object.assign(scan0, boundaryScan);
     }
 
-    for (const penId in players) {
-      if (!players[penId].play) {
+    for (const penId of getPlayOrder()) {
+      if (!players[penId]?.play) {
         continue;
       }
       playerCount++;
@@ -784,6 +933,12 @@ function animate() {
           }
         }
 
+        continue;
+      }
+
+      // 环绕动画
+      if (player.animation.orbit) {
+        updateOrbit(player, now);
         continue;
       }
 
@@ -999,6 +1154,7 @@ function updateLineProperties(player: Player) {
   // 几何取 penMap 里的当前值，而不是动画开始时的克隆 player.pen：rebaseAnimate 不处理连线动画，
   // 连线被拖走后克隆还停在原位 ⇒ 重绘区按旧矩形算，render 只在新旧矩形重叠的那一段画动画（一半有一半没有）。
   let pen = penMap.get(player.pen.id) || player.pen;
+  const isBreath = player.animation.lineAnimation.type === LineAnimationType.Breath;
   if (player.animation.lineAnimation.lineWidth > 0) {
     pen = {
       id: pen.id,
@@ -1006,14 +1162,19 @@ function updateLineProperties(player: Player) {
       y: pen.y,
       width: pen.width,
       height: pen.height,
-      lineWidth: player.animation.lineAnimation.lineWidth,
+      // 呼吸动画的线宽不会小于连线自身
+      lineWidth: isBreath
+        ? Math.max(pen.lineWidth ?? 1, player.animation.lineAnimation.lineWidth)
+        : player.animation.lineAnimation.lineWidth,
     };
   }
   if (player.animation.lineAnimation.shadow) {
     pen = {
       ...pen,
       shadowColor: player.animation.lineAnimation.shadowColor || player.animation.lineAnimation.color,
-      shadowBlur: player.animation.lineAnimation.shadowBlur || 6,
+      shadowBlur: isBreath
+        ? getBreathShadowBlur(player.animation.lineAnimation)
+        : player.animation.lineAnimation.shadowBlur || 6,
     };
   }
   // 整条线在视口外：流动位置留在 calc（player 里），不发 —— render 只有画它时才用得着这个值，

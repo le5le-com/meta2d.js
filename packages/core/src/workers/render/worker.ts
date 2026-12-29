@@ -10,6 +10,7 @@ import { renderLineGradientPath } from '../../diagrams/line/gradient';
 import {
   lineAnimationArrow,
   lineAnimationBeads,
+  lineAnimationBreath,
   lineAnimationDefault,
   lineAnimationDot,
   lineAnimationElement,
@@ -84,6 +85,11 @@ let penMap: Map<string, Pen> = new Map(); // 保存原始最完整的pen属性�
 let images = {};
 
 let inViewPenIds: any[] = [];
+
+/** 轨道线的绘制参数：中心 x、y，水平、垂直半轴，旋转弧度，线宽，颜色 */
+type OrbitLine = [number, number, number, number, number, number, string];
+/** 有环绕动画的图元 id，以及画布上现有的轨道线（没有显示时为 undefined） */
+const orbitLines = new Map<string, OrbitLine | undefined>();
 
 // ── M7a（PanBlit）第 1 步的量测状态，详见文档 §2「M7a · 平移只搬运不重算」 ──
 /**
@@ -172,6 +178,7 @@ let lineAnimationDraws: {
   [LineAnimationType.Icon]: lineAnimationIcon,
   [LineAnimationType.Pen]: lineAnimationPen,
   [LineAnimationType.Element]: lineAnimationElement,
+  [LineAnimationType.Breath]: lineAnimationBreath,
 };
 
 let animateTimer: number | null = null;
@@ -430,6 +437,7 @@ async function onRegisterPen(e: MessageEvent) {
 function onData(e: MessageEvent) {
   const generation = ++dataGeneration;
   penMap.clear();
+  orbitLines.clear();
   lastInActivePens = undefined;
   lastActiveBoundary = undefined;
   lastHoverPens && (lastHoverPens.length = 0);
@@ -453,6 +461,7 @@ function onData(e: MessageEvent) {
 
       penMap.set(pen.id, pen);
       trackInkPad(pen);
+      trackOrbit(pen);
     });
 
     images = {};
@@ -497,7 +506,10 @@ function onDataChunk(e: MessageEvent) {
     hasText(pen.text) && calcTextRect(pen);
     penMap.set(pen.id, pen);
     trackInkPad(pen);
+    trackOrbit(pen);
   }
+  // 环绕目标可能在这一批才到
+  refreshOrbitLines();
   self.postMessage({ action: WorkerMessage.DataChunkDone, from: 'render', loadSeq: e.data.loadSeq });
 }
 
@@ -1320,6 +1332,7 @@ function fullRepaintView() {
 
   patchPens.length = 0;
   if (!inViewPenIds.length) {
+    renderOrbitLines(ctx);
     return;
   }
   inViewPenIds.forEach((id: string) => {
@@ -1486,6 +1499,7 @@ function onPatch(e: MessageEvent) {
     flushPatches();
     try {
       onPatchBody(e);
+      refreshOrbitLines();
     } finally {
       // 回执必须发出去，哪怕上面抛错：主线程收不到就停发 setValue（虽有超时兜底，但会卡 1 秒）
       e.data.ackSeq != undefined && postPatchRendered([e.data.ackSeq]);
@@ -1846,6 +1860,7 @@ function flushPatches() {
     const all = coverGrownText(list, p.rects);
     const rects = visibleClipRects(p.rects);
     rects.length && drawMergedAnim(visiblePens(all), rects, '4m');
+    refreshOrbitLines();
   } finally {
     p.acks.length && postPatchRendered(p.acks);
   }
@@ -1933,6 +1948,7 @@ function applyPatchState(d: any) {
       calcTextRect(pen);
     }
     trackInkPad(pen);
+    trackOrbit(pen);
   });
   d.add?.forEach((item: Pen) => {
     penMap.set(item.id, item);
@@ -1940,6 +1956,7 @@ function applyPatchState(d: any) {
     // 计算文字坐标
     item.text && calcTextRect(item);
     trackInkPad(item);
+    trackOrbit(item);
   });
 }
 
@@ -2219,6 +2236,109 @@ function applyTransform() {
   // 其他默认选项设置...
 }
 
+function trackOrbit(pen: Pen) {
+  if (!orbitLines.has(pen.id) && pen.animations?.some((item) => item?.orbit)) {
+    orbitLines.set(pen.id, undefined);
+  }
+}
+
+/** 图元当前应显示的轨道线。未指定当前动画时，取第一个环绕动画 */
+function getOrbitLine(id: string): OrbitLine | undefined {
+  const pen = penMap.get(id);
+  if (!pen || !isEffectiveVisible(pen, penMap) || !isEffectiveShowChild(pen, penMap)) {
+    return undefined;
+  }
+  const animation =
+    pen.currentAnimation != undefined
+      ? pen.animations?.[pen.currentAnimation]
+      : pen.animations?.find((item) => item?.orbit);
+  const orbit = animation?.orbit;
+  const target = orbit?.showLine && orbit.target !== id && penMap.get(orbit.target);
+  if (!target) {
+    return undefined;
+  }
+  return [
+    target.x + target.width / 2,
+    target.y + target.height / 2,
+    orbit.semiMajor || 180,
+    orbit.semiMinor || 80,
+    ((orbit.ellipseRotate || 0) * Math.PI) / 180,
+    orbit.lineWidth || 1,
+    orbit.lineColor || '#42b98355',
+  ];
+}
+
+/** 轨道线在所有图元下方，每次重绘都先画，由裁剪区限制范围 */
+function renderOrbitLines(ctx: OffscreenCanvasRenderingContext2D) {
+  for (const id of orbitLines.keys()) {
+    const line = getOrbitLine(id);
+    if (!line) {
+      continue;
+    }
+    const [x, y, rx, ry, rotation, lineWidth, color] = line;
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rotation, 0, Math.PI * 2);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/**
+ * 轨道线变化后（目标移动、修改半轴等）重绘新旧两块区域。
+ * calc 的重绘区只包含图元自身，不包含轨道线，所以由 render 在每次应用更新后对比并补画。
+ */
+function refreshOrbitLines() {
+  if (!orbitLines.size || !ctx) {
+    return;
+  }
+  const rects: any[] = [];
+  for (const [id, old] of orbitLines) {
+    const line = getOrbitLine(id);
+    if (!penMap.get(id)?.animations?.some((item) => item?.orbit)) {
+      orbitLines.delete(id);
+    } else {
+      orbitLines.set(id, line);
+    }
+    if (old === line || (old && line && old.every((value, i) => value === line[i]))) {
+      continue;
+    }
+    for (const item of [old, line]) {
+      if (!item) {
+        continue;
+      }
+      const [x, y, rx, ry, rotation, lineWidth] = item;
+      // 旋转后椭圆的外接矩形
+      const w = Math.hypot(rx * Math.cos(rotation), ry * Math.sin(rotation)) + lineWidth;
+      const h = Math.hypot(rx * Math.sin(rotation), ry * Math.cos(rotation)) + lineWidth;
+      rects.push(alignedClipRect({ x: x - w, y: y - h, width: w * 2, height: h * 2 }));
+    }
+  }
+  const visibleRects = visibleClipRects(rects);
+  if (!visibleRects.length) {
+    return;
+  }
+  // 细线按屏幕 1 像素绘制并偏移半个像素，多留一点余量，避免漏掉紧贴区域边缘的图元
+  const pad = 1 + 1 / (data.scale || 1);
+  const list: Pen[] = [];
+  for (const pen of penMap.values()) {
+    inkBox(pen);
+    if (
+      visibleRects.some(
+        (r) =>
+          ink2 + pad >= r.x && ink0 - pad <= r.x + r.width && ink3 + pad >= r.y && ink1 - pad <= r.y + r.height,
+      )
+    ) {
+      list.push(pen);
+    }
+  }
+  list.sort((a, b) => a.index - b.index);
+  drawMergedAnim(list, visibleRects, 'orbit');
+}
+
 function resetRender() {
   boundary = { x: 0, y: 0, ex: 0, ey: 0, width: 0, height: 0 };
 
@@ -2232,6 +2352,11 @@ function resetRender() {
   phaseX = Math.round(dpr * (data.x || 0)) - dpr * (data.x || 0);
   phaseY = Math.round(dpr * (data.y || 0)) - dpr * (data.y || 0);
   applyTransform();
+
+  // 已清屏，接下来的重绘会按最新参数画轨道线
+  for (const id of orbitLines.keys()) {
+    orbitLines.set(id, getOrbitLine(id));
+  }
 
   // M7a：清屏 ⇒「画布上现在什么都没有」，作废搬运的前提。
   // 只有真正全量重绘当前视口的 `fullRepaintView` 才有资格写回 paintedX/Y。
@@ -2396,7 +2521,8 @@ function alignedClipRect(b: any) {
 let mergedClip = false;
 
 function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchPens, clear?: boolean, bitmaps?: any) {
-  if (!clear && !pens?.length) {
+  // 裁剪区内没有图元时，已清空的轨道线仍要重画
+  if (!clear && !pens?.length && !(orbitLines.size && (mergedClip || renderTag === '5b'))) {
     return;
   }
 
@@ -2439,6 +2565,11 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
     ctx.beginPath();
     ctx.rect(r.x, r.y, r.width, r.height);
     ctx.clip();
+  }
+
+  // 导出图片（pens 不是 patchPens）不画轨道线，与 1.0 一致
+  if (orbitLines.size && pens === patchPens) {
+    renderOrbitLines(ctx);
   }
 
   const scrollbarPens = new Set<Pen>();
@@ -2622,7 +2753,8 @@ function renderPens(ctx: OffscreenCanvasRenderingContext2D, pens: Pen[] = patchP
               const shouldRedrawLine =
                 animation.type === LineAnimationType.Default ||
                 animation.type === LineAnimationType.Beads ||
-                animation.type === LineAnimationType.Dot;
+                animation.type === LineAnimationType.Dot ||
+                animation.type === LineAnimationType.Breath;
 
               if (shouldRedrawLine) {
                 penDraws[pen.type](ctx, pen, options, data);
@@ -3308,6 +3440,7 @@ async function onToPng(e: MessageEvent) {
 function onRenderAnimation(e: MessageEvent) {
   try {
     renderAnimationMessage(e);
+    refreshOrbitLines();
   } finally {
     // 动画背压：画完（或出错）都要回执，否则 calc 要等 1s 超时才发下一批
     e.data.animSeq != undefined && self.postMessage({ action: WorkerMessage.AnimRendered, seq: e.data.animSeq });
@@ -3631,6 +3764,8 @@ function onUpdateAnimateState(e: MessageEvent) {
   if (gifRects.length) {
     drawMergedAnim([...gifPens.values()].sort((a, b) => a.index - b.index), gifRects, 'gif');
   }
+  // 当前动画变化后，显示的轨道线可能不同
+  refreshOrbitLines();
 }
 
 function onDestory(e: MessageEvent) {
