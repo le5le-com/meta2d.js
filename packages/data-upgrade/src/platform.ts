@@ -1,8 +1,13 @@
-import { DataPoint, Datasource, IotDevice, Pen, s8 } from '@meta2d/core';
+import { DataPoint, Datasource, HttpConfig, IotDevice, Pen, PenActionType, s8, SubscribeConfig } from '@meta2d/core';
 import { ReportField } from './report';
 
-/** 平台接口的鉴权请求头，token 由宿主页面在请求时提供。 */
-const platformHeaders = () => ({ Authorization: 'Bearer ${token}', 'Content-Type': 'application/json' });
+/** 平台接口配置，由编辑器提供。1.0 图纸中没有这些信息，转换包不内置任何平台地址。 */
+export interface PlatformConfig {
+  /** SQL 查询接口，url 中的 {method} 会替换为 get 或 list。 */
+  sql?: { url: string; headers?: Record<string, string> };
+  /** 物联网平台的订阅、连接、主题配置，设备和房间号由转换包写入 body。 */
+  iot?: { subscribeConfig: SubscribeConfig; unsubscribeConfig?: HttpConfig };
+}
 
 /** 历史聚合查询的参数。 */
 const computeProps = ['compute_name', 'aggregate', 'start', 'end', 'groupBy', 'recent', 'limit', 'times'];
@@ -10,9 +15,21 @@ const computeProps = ['compute_name', 'aggregate', 'start', 'end', 'groupBy', 'r
 const getBinds = (pens: Pen[]): any[] =>
   pens.flatMap((pen) => (pen.properties ?? []).map((item) => item.bind)).filter((bind) => bind?.id);
 
-/** 1.0 SQL 数据源。接口地址在 1.0 中写死在代码里，2.0 需保存在数据源中，与 2.0 编辑器的默认值一致。 */
-export function convertSqls(sqls: any[], pens: Pen[], report: ReportField): Datasource[] {
+/** 发送数据动作中的物联网属性。 */
+const getIotSends = (pens: Pen[]): any[] =>
+  pens
+    .flatMap((pen) => [...(pen.events ?? []), ...(pen.triggers ?? []).flatMap((trigger) => trigger.events ?? [])])
+    .flatMap((event) => event.actions ?? [])
+    .filter((action) => action.type === PenActionType.SendData && action.payload?.datasource?.type === 'IOT')
+    .flatMap((action) => action.payload.data ?? [])
+    .filter((item) => item?.prop);
+
+/** 1.0 SQL 数据源。接口地址在 1.0 中写死在代码里，2.0 需保存在数据源中，由编辑器提供。 */
+export function convertSqls(sqls: any[], pens: Pen[], report: ReportField, platform?: PlatformConfig['sql']): Datasource[] {
   const binds = getBinds(pens);
+  if (sqls?.length && !platform) {
+    report('sqls', '没有提供 SQL 接口配置，需在编辑器中重新保存 SQL 数据源');
+  }
   return (sqls ?? []).flatMap((item: any) => {
     const method = item.method || 'get';
     if (!['get', 'list'].includes(method)) {
@@ -43,9 +60,9 @@ export function convertSqls(sqls: any[], pens: Pen[], report: ReportField): Data
         name: item.bindId,
         type: 'SQL',
         connectConfig: {
-          url: `/api/iot/data/sql/${method}`,
+          url: platform?.url.replace('{method}', method) ?? '',
           method,
-          headers: platformHeaders(),
+          headers: platform?.headers && { ...platform.headers },
           db: item.dbId || item.dbid,
           sql: item.sql,
           dataPoint: item.bindId,
@@ -88,7 +105,12 @@ const parseIotBind = (bind: any, points: DataPoint[]) => {
 };
 
 /** 1.0 物联网平台配置。没有设备也没有绑定时返回 undefined。 */
-export function convertIot(iot: any, pens: Pen[], report: ReportField): Datasource | undefined {
+export function convertIot(
+  iot: any,
+  pens: Pen[],
+  report: ReportField,
+  platform?: PlatformConfig['iot'],
+): Datasource | undefined {
   const points: DataPoint[] = [];
   const devices = new Map<string, IotDevice>();
   const addPoint = (point: DataPoint, token?: string) => {
@@ -145,11 +167,26 @@ export function convertIot(iot: any, pens: Pen[], report: ReportField): Datasour
     );
   });
 
+  // 1.0 下发动作用到的属性也会加入订阅，否则只有下发的图纸无法建立连接
+  getIotSends(pens).forEach((item) => {
+    const parsed = parseIotBind({ id: item.prop }, points);
+    if (parsed) {
+      const { deviceId, key } = parsed;
+      addPoint({ key: item.prop, name: item.label || key, type: item.type, deviceId, propertyKey: key }, item.token);
+    } else if (item.class === 'iot') {
+      report('events.SendData', `下发属性 ${item.prop} 找不到所属设备，需重新选择`);
+    }
+    // 设备令牌统一保存在数据源中
+    delete item.token;
+  });
+
   if (!points.length) {
     return undefined;
   }
+  if (!platform) {
+    report('iot', '没有提供物联网接口配置，需在编辑器中重新保存物联网平台数据源');
+  }
 
-  const headers = platformHeaders();
   return {
     id: s8(),
     name: '物联网平台',
@@ -157,21 +194,15 @@ export function convertIot(iot: any, pens: Pen[], report: ReportField): Datasour
     enable: iot?.enable,
     connectConfig: { url: '', topics: '', options: {} },
     subscribeConfig: {
-      url: '/api/iot/subscribe/properties',
-      method: 'POST',
-      headers,
+      url: '',
+      ...structuredClone(platform?.subscribeConfig),
       // 非 https 页面没有 crypto.randomUUID
       body: JSON.stringify({
         devices: [...devices.values()],
         room: iot?.room || globalThis.crypto?.randomUUID?.() || s8() + s8(),
       }),
-      mqttConfig: { url: '/api/iot/app/mqtt', method: 'GET', headers: { ...headers } },
-      mqttTopic: 'le5le-iot/properties/{token}',
-      roomTopic: 'le5le-iot/{room}/properties/get',
-      aggregateTopic: 'le5le-iot/{room}/property/aggregate',
-      heartbeat: { topic: 'le5le-iot/subscribe/ping', interval: 300000 },
     },
-    unsubscribeConfig: { url: '/api/iot/unsubscribe/properties', method: 'POST', headers: { ...headers } },
+    unsubscribeConfig: structuredClone(platform?.unsubscribeConfig),
     dataPoints: points,
   };
 }

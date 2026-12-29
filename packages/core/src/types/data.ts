@@ -184,6 +184,9 @@ export interface SubscribeConfig extends HttpConfig {
   mqttTopic?: string;
   roomTopic?: string;
   aggregateTopic?: string;
+  /** 下发设备属性的主题。有房间号且配置了 roomSetTopic 时优先使用 roomSetTopic。 */
+  setTopic?: string;
+  roomSetTopic?: string;
   heartbeat?: {
     topic: string;
     interval: number;

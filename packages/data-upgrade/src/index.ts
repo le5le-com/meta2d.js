@@ -2,14 +2,15 @@ import { intPenCoordinates, Meta2dData, PenCategory } from '@meta2d/core';
 import { buildMeta2dData, linkSendData } from './canvas';
 import { convertPens } from './pen';
 import { convertFits } from './fits';
-import { convertPlatformBinds } from './platform';
+import { convertPlatformBinds, PlatformConfig } from './platform';
 import { logUnconverted, ReportUnconverted, UnconvertedItem } from './report';
 
 /**
  * 1.0 图纸升级到 2.0，返回新数据，不修改传入的数据；已是 2.0 的数据原样返回。
  * @param onUnconverted 可选，每发现一项无法转换的内容时回调一次；不传时汇总打印到控制台
+ * @param platform 可选，SQL、物联网平台的接口配置，由编辑器提供；不传时相关数据源需重新保存
  */
-export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted) {
+export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted, platform?: PlatformConfig) {
   if (!needUpgrade(source)) {
     return source;
   }
@@ -22,7 +23,7 @@ export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted) {
   const report = onUnconverted ?? ((item) => items.push(item));
   const pens = convertPens(data.pens, report);
   setLineColor(data, pens);
-  const result = buildMeta2dData(data, convertFits(data, pens), report);
+  const result = buildMeta2dData(data, convertFits(data, pens), report, platform);
   logUnconverted(items, data.name);
   return result;
 }
@@ -139,3 +140,4 @@ export function versionIsBefore(version1: string | undefined, version2: string =
 
 export type { Meta2dData };
 export type { UnconvertedItem, ReportUnconverted } from './report';
+export type { PlatformConfig } from './platform';

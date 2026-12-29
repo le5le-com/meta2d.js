@@ -61,6 +61,7 @@ import {
 } from './meta2d-mouse';
 import { snapToPen } from './meta2d-service';
 import {
+  PenActionType,
   createFns,
   afterUpdateFns,
   beforeUpdateFns,
@@ -1904,6 +1905,22 @@ export class Meta2d extends HTMLElement {
     );
   }
 
+  /** 收集发送数据动作中的物联网属性，只下发、没有绑定的图纸也需要建立连接。 */
+  private getIotSends() {
+    const sends: { datasourceId?: string; key: string }[] = [];
+    for (const pen of this.penMap.values()) {
+      const events = [...(pen.events || []), ...(pen.triggers || []).flatMap((trigger) => trigger.events || [])];
+      for (const action of events.flatMap((event) => event.actions || [])) {
+        const { datasource, data } = action.payload || {};
+        if (action.type !== PenActionType.SendData || datasource?.type !== 'IOT' || !Array.isArray(data)) {
+          continue;
+        }
+        data.forEach((item: any) => item?.prop && sends.push({ datasourceId: datasource.id, key: item.prop }));
+      }
+    }
+    return sends;
+  }
+
   // 打开图纸时启动通信连接。stopAll 用于先取消上一张图纸的运行态连接。
   startConnections(stopAll?: boolean) {
     if (stopAll) {
@@ -1915,6 +1932,7 @@ export class Meta2d extends HTMLElement {
       datasources: this.data.datasources,
       boundDataPoints: this.data.boundDataPoints,
       bindings: this.getBindings(),
+      sends: this.getIotSends(),
       vars: this.getCommunicationVars(),
       stopAll,
     });
@@ -2078,6 +2096,7 @@ export class Meta2d extends HTMLElement {
       action: WorkerMessage.AddOrUpdateConnect,
       datasource: JSON.parse(JSON.stringify(datasource)),
       bindings: this.getBindings(),
+      sends: this.getIotSends(),
       vars: this.getCommunicationVars(),
     });
   }

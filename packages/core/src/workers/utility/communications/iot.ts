@@ -6,6 +6,12 @@ import { replaceStringTemplateVars } from '../../../utils/vars';
 import { WorkerMessage } from '../../../types/message';
 import { normalizeMessageData } from './core';
 
+/** 发送数据动作中用到的物联网属性。 */
+export interface IotSendTarget {
+  datasourceId?: string;
+  key: string;
+}
+
 export interface IotConnectionPlan {
   devices: ReturnType<typeof iotSelection>['devices'];
   computes: IotBind[];
@@ -22,14 +28,17 @@ export function readIotBody(source: Datasource): { devices: IotDevice[]; room?: 
 }
 
 /** 聚合结果绑定必须反向关联原始属性，不能用结果 ID 直接向设备订阅。 */
-export function iotSelection(source: Datasource, bound: Record<string, unknown>, bindings: (Bind | IotBind)[]) {
+export function iotSelection(source: Datasource, bound: Record<string, unknown>, bindings: (Bind | IotBind)[],
+  sends: IotSendTarget[] = []) {
   const computes = bindings.filter((bind): bind is IotBind => bind.class === 'iot').filter((bind) => bind.compute_name &&
     (!bind.datasourceId || bind.datasourceId === source.id) &&
     source.dataPoints?.some((point) => point.key === bind.sourceId ||
       (point.deviceId === bind.deviceId && point.propertyKey === bind.key)));
   const selected = new Set<string>();
   source.dataPoints?.forEach((point) => {
-    if (bound[point.key] || computes.some((bind) => bind.sourceId === point.key ||
+    // 只下发、没有绑定的属性也要加入，否则平台不会授权该设备
+    const isSend = sends.some((item) => item.key === point.key && (!item.datasourceId || item.datasourceId === source.id));
+    if (isSend || bound[point.key] || computes.some((bind) => bind.sourceId === point.key ||
       (bind.deviceId === point.deviceId && bind.key === point.propertyKey))) {
       selected.add(`${point.deviceId}#${point.propertyKey}`);
     }
@@ -62,8 +71,9 @@ export function buildAggregate(bind: IotBind, token: string, vars: Record<string
 }
 
 /** 生成物联网连接计划，并只修改传入的 Worker 数据源副本。 */
-export function getIotConnectionPlan(source: Datasource, boundDataPoints: Record<string, unknown>, bindings: (Bind | IotBind)[]): IotConnectionPlan {
-  const selection = iotSelection(source, boundDataPoints, bindings);
+export function getIotConnectionPlan(source: Datasource, boundDataPoints: Record<string, unknown>, bindings: (Bind | IotBind)[],
+  sends?: IotSendTarget[]): IotConnectionPlan {
+  const selection = iotSelection(source, boundDataPoints, bindings, sends);
   const body = readIotBody(source);
   if (source.subscribeConfig) {
     source.subscribeConfig.body = JSON.stringify({ ...body, devices: selection.devices });
@@ -73,6 +83,7 @@ export function getIotConnectionPlan(source: Datasource, boundDataPoints: Record
 
 type IotInstance = {
   client: MqttClient;
+  send: (data: Record<string, unknown>) => void;
   close: () => Promise<void>;
 };
 
@@ -122,7 +133,7 @@ async function request(config: HttpConfig, signal?: AbortSignal, body?: unknown)
 /** 立即返回连接对象，使 broker/订阅请求期间也能通过 disconnect 取消。 */
 export function connectIot(source: Datasource, callback: (msg: unknown, source: Datasource) => void,
   context: ConnectionContext): Connection {
-  const plan = getIotConnectionPlan(source, context.boundDataPoints, context.bindings);
+  const plan = getIotConnectionPlan(source, context.boundDataPoints, context.bindings, context.sends);
   if (!plan.devices.length) return;
   const controller = new AbortController();
   let connection: Connection;
@@ -135,6 +146,10 @@ export function connectIot(source: Datasource, callback: (msg: unknown, source: 
   return {
     datasource: source,
     instance: {
+      send(data: Record<string, unknown>) {
+        if (!connection || controller.signal.aborted) throw new Error('物联网未连接，数据未下发');
+        (connection.instance as IotInstance).send(data);
+      },
       close() {
         controller.abort();
         // 等待在途请求退出，迟到的订阅结果仍由 openIot 负责取消。
@@ -170,6 +185,8 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
       || source.subscribeConfig.mqttTopic,
     roomTopic: subscribeInfo?.roomTopic || brokerInfo?.roomTopic || source.subscribeConfig.roomTopic,
     aggregateTopic: subscribeInfo?.aggregateTopic || brokerInfo?.aggregateTopic || source.subscribeConfig.aggregateTopic,
+    setTopic: subscribeInfo?.setTopic || brokerInfo?.setTopic || source.subscribeConfig.setTopic,
+    roomSetTopic: subscribeInfo?.roomSetTopic || brokerInfo?.roomSetTopic || source.subscribeConfig.roomSetTopic,
     heartbeat: subscribeInfo?.heartbeat || brokerInfo?.heartbeat || source.subscribeConfig.heartbeat,
   };
   const token = subscribed.token || subscribed.accessToken || subscribeInfo?.token || subscribeInfo?.accessToken;
@@ -306,6 +323,17 @@ async function openIot(source: Datasource, plan: IotConnectionPlan, signal: Abor
     let closing: Promise<void>;
     const instance: IotInstance = {
       client,
+      send(data) {
+        // 断线时直接报错，不缓存、不补发，避免重连后设备执行过期命令
+        if (closed || !ready) throw new Error('物联网未连接，数据未下发');
+        if (!data || !Object.keys(data).length) throw new Error('没有需要下发的设备属性');
+        const byRoom = !!room && !!topicConfig.roomSetTopic;
+        const template = byRoom ? topicConfig.roomSetTopic : topicConfig.setTopic;
+        if (!template) throw new Error('物联网配置缺少下发 topic');
+        client.publish(resolveTopic(template), JSON.stringify(byRoom ? { token, data } : data), (error) => {
+          if (error) console.error('物联网数据下发失败：', error);
+        });
+      },
       close() {
         if (closing) return closing;
         closed = true;

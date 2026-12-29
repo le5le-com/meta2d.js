@@ -1,11 +1,16 @@
 import { Datasource, Meta2dData, PenActionType, s8, Pen } from '@meta2d/core';
-import { convertIot, convertPlatformBinds, convertSqls } from './platform';
+import { convertIot, convertPlatformBinds, convertSqls, PlatformConfig } from './platform';
 import { ReportField, ReportUnconverted } from './report';
 import { upgradeScript } from './script';
 
-export function buildMeta2dData(data: any, pens: Pen[], onUnconverted?: ReportUnconverted): Meta2dData {
+export function buildMeta2dData(
+  data: any,
+  pens: Pen[],
+  onUnconverted?: ReportUnconverted,
+  platform?: PlatformConfig,
+): Meta2dData {
   const report: ReportField = (field, reason) => onUnconverted?.({ field, reason });
-  const datasources = convertDatasources(data, pens, report);
+  const datasources = convertDatasources(data, pens, report, platform);
   linkSendData(pens, datasources, onUnconverted);
   return {
     id: data.id,
@@ -54,6 +59,11 @@ export function linkSendData(pens: Pen[], datasources: Datasource[], onUnconvert
     const events = [...(pen.events ?? []), ...(pen.triggers ?? []).flatMap((trigger) => trigger.events ?? [])];
     events.flatMap((event) => event.actions ?? []).forEach((action) => {
       const target = action.type === PenActionType.SendData ? action.payload?.datasource : undefined;
+      if (target?.type === 'IOT') {
+        // 组件没有数据源，不写 id，发送时使用图纸中的物联网平台
+        target.id = datasources.find((item) => item.type === 'IOT')?.id;
+        return;
+      }
       if (!target || !['MQTT', 'WebSocket'].includes(target.type)) {
         return;
       }
@@ -118,7 +128,12 @@ const convertMqttOptions = (options: any) => {
   return result;
 };
 
-export function convertDatasources(data: any, pens: Pen[], report: ReportField): Datasource[] {
+export function convertDatasources(
+  data: any,
+  pens: Pen[],
+  report: ReportField,
+  platform?: PlatformConfig,
+): Datasource[] {
   const datasources: Datasource[] = [];
 
   if (data.mqtt) {
@@ -259,8 +274,8 @@ export function convertDatasources(data: any, pens: Pen[], report: ReportField):
     }
   });
 
-  datasources.push(...convertSqls(data.sqls, pens, report));
-  const iot = convertIot(data.iot, pens, report);
+  datasources.push(...convertSqls(data.sqls, pens, report, platform?.sql));
+  const iot = convertIot(data.iot, pens, report, platform?.iot);
   if (iot) {
     datasources.push(iot);
   }

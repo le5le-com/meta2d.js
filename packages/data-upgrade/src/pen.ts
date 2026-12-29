@@ -351,6 +351,11 @@ const convertNetworkToDatasource = (network: any): any => {
     };
   }
 
+  if (network.protocol === 'iot') {
+    // 数据源 id 在图纸数据源生成后由 linkSendData 写入
+    return { name: '物联网平台', type: 'IOT' };
+  }
+
   // 如果未识别的协议，返回原始对象
   return network;
 };
@@ -423,6 +428,16 @@ const toSendData = (action: any, pen: any, report: ReportField, useValue = false
     }
   }
   return data;
+};
+
+/** 1.0 通过发送数据查询历史聚合：包含 name，且有属性的值为 aggregate。 */
+const isIotAggregate = (action: any) => {
+  const entries: [string, any][] = [
+    ...(action.data ?? []).map((item: any) => [item?.prop, item?.value]),
+    ...(action.list ?? []).flatMap((item: any) => Object.entries(item?.value ?? {})),
+    ...(action.value && typeof action.value === 'object' ? Object.entries(action.value) : []),
+  ];
+  return entries.some(([key, value]) => key === 'name' && value) && entries.some(([, value]) => value === 'aggregate');
 };
 
 const transformActionPayload = (action: any, pen: any, report: ReportField): PenAction => {
@@ -504,8 +519,13 @@ const transformActionPayload = (action: any, pen: any, report: ReportField): Pen
       // 1.0: action.network (datasource), action.data (data array), action.callback
       // 2.0: payload.datasource, payload.data, payload.callback
       const datasource = action.network ? convertNetworkToDatasource(action.network) : undefined;
-      if (action.network && !['http', 'mqtt', 'websocket'].includes(action.network.protocol)) {
+      if (action.network && !['http', 'mqtt', 'websocket', 'iot'].includes(action.network.protocol)) {
         report('events.SendData', `2.0 不支持通过 ${action.network.protocol} 发送数据`);
+      }
+      if (action.network?.protocol === 'iot' && isIotAggregate(action)) {
+        // 不能转成下发，否则会把“aggregate”当作属性值写入设备
+        report('events.SendData', '2.0 不支持通过发送数据查询历史聚合，需改用属性绑定中的历史聚合');
+        return undefined;
       }
       if (pen.formId) {
         report('events.SendData', '1.0 会自动附加表单数据，2.0 需在发送数据中手动添加');

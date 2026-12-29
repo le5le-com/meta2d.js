@@ -7,11 +7,12 @@ import { connectWebsocket, disconnectWebsocket } from './websocket';
 import { connectMqtt, disconnectMqtt } from './mqtt';
 import { connectSSE, disconnectSSE } from './sse';
 import { connectSQL, disconnectSQL } from './sql';
-import { connectIot, disconnectIot } from './iot';
+import { connectIot, disconnectIot, type IotSendTarget } from './iot';
 
 export interface ConnectionContext {
   boundDataPoints: Record<string, unknown>;
   bindings: Bind[];
+  sends?: IotSendTarget[];
 }
 
 const connectMap: Record<
@@ -120,7 +121,7 @@ export async function onSetConnections(e: MessageEvent) {
   }
 
   if (e.data.datasources) {
-    const snapshot = { boundDataPoints, bindings: e.data.bindings || [] };
+    const snapshot = { boundDataPoints, bindings: e.data.bindings || [], sends: e.data.sends };
     for (const datasource of e.data.datasources as Datasource[]) {
       if (datasource.enable === false || datasource.connectOnDemand) continue;
       void onStartConnect(datasource, snapshot);
@@ -135,7 +136,7 @@ export async function onAddOrUpdateConnect(e: MessageEvent) {
   // 先断开旧连接（同步移出列表），新连接在 onStartConnect 内等待旧连接清理完成
   void onStopConnect({ data: { id: datasource.id } } as MessageEvent);
   if (datasource.enable === false || datasource.connectOnDemand) return;
-  void onStartConnect(datasource, { boundDataPoints, bindings: e.data.bindings || [] });
+  void onStartConnect(datasource, { boundDataPoints, bindings: e.data.bindings || [], sends: e.data.sends });
 }
 
 export async function onStartConnect(e: MessageEvent | Datasource, snapshot?: ConnectionContext) {
@@ -375,6 +376,8 @@ async function sendData(datasource: Datasource, data: any, callback?: string) {
       return sendWebSocketData(datasource, data);
     case 'HTTP':
       return sendHttpData(datasource, data, callback);
+    case 'IOT':
+      return sendIotData(datasource, data);
     default:
       console.warn(`[meta2d] 暂不支持 ${datasource.type} 数据源发送数据`);
   }
@@ -386,6 +389,17 @@ async function getOrCreateConnection(datasource: Datasource) {
     return connection;
   }
   throw new Error(`数据源 ${datasource.name || datasource.id} 未连接，请先打开图纸`);
+}
+
+async function sendIotData(datasource: Datasource, data: any) {
+  // 组件中的动作没有数据源 id，使用图纸中的物联网平台
+  const connection = datasource.id
+    ? await getOrCreateConnection(datasource)
+    : connections.find((c) => c.datasource.type === 'IOT' && c.instance);
+  if (!connection) {
+    throw new Error('物联网未连接，数据未下发');
+  }
+  connection.instance.send(data);
 }
 
 async function sendMqttData(datasource: Datasource, data: any) {
