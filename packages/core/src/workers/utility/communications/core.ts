@@ -371,7 +371,7 @@ async function sendData(datasource: Datasource, data: any, callback?: string) {
   switch (datasource.type) {
     case 'MQTT':
       return sendMqttData(datasource, data);
-    case 'WEBSOCKET':
+    case 'WebSocket':
       return sendWebSocketData(datasource, data);
     case 'HTTP':
       return sendHttpData(datasource, data, callback);

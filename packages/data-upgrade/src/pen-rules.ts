@@ -1,4 +1,6 @@
 import { InputMode, Pen, TextDecoration, TextVertical, TextWrap, TextAlign } from '@meta2d/core';
+import { renameKey } from './props';
+import { ReportField } from './report';
 import { upgradeScript } from './script';
 
 const domShapes = ['gif', 'iframe', 'video', 'echarts', 'highcharts', 'lightningCharts', 'vue'];
@@ -135,7 +137,14 @@ const converTwoWay = (twoWay: number) => {
   }
 };
 
-const converRules = [
+interface PenRule {
+  target: string;
+  source: string;
+  transform?: (pen: any, report: ReportField) => any;
+  convert?: (newPen: any, pen: any, report: ReportField) => void;
+}
+
+const converRules: PenRule[] = [
   {
     target: 'category',
     source: 'type',
@@ -196,7 +205,7 @@ const converRules = [
   {
     target: 'tooltipJs',
     source: 'titleFnJs',
-    transform: (pen: any) => upgradeScript(pen.titleFnJs),
+    transform: (pen: any, report) => upgradeScript(pen.titleFnJs, report, 'titleFnJs'),
   },
   {
     target: 'borderRadius',
@@ -262,26 +271,15 @@ const converRules = [
       return !pen.hiddenText;
     },
   },
-  {
-    target: 'lineSmooth',
-    source: 'lineSmooth',
-    transform: (pen: any) => {
-      // gradientSmooth 或 lineSmooth 谁有值(不为0)就使用谁
-      if (pen.gradientSmooth) {
-        return pen.gradientSmooth;
-      }
-      return pen.lineSmooth;
-    },
-  },
+  { target: 'lineSmooth', source: 'lineSmooth' },
   {
     target: 'lineSmooth',
     source: 'gradientSmooth',
-    transform: (pen: any) => {
-      // gradientSmooth 或 lineSmooth 谁有值(不为0)就使用谁
+    convert: (newPen: any, pen: any) => {
+      // gradientSmooth 有值（不为 0）时优先，否则保留 lineSmooth
       if (pen.gradientSmooth) {
-        return pen.gradientSmooth;
+        newPen.lineSmooth = pen.gradientSmooth;
       }
-      return pen.lineSmooth;
     },
   },
   { target: 'textShadow', source: 'textHasShadow' },
@@ -376,7 +374,7 @@ const converRules = [
   },
   {
     target: 'form',
-    source: 'form',
+    source: 'formId',
     convert: (newPen: any, pen: any) => {
       if (pen.formId) {
         const mapping = {
@@ -398,22 +396,39 @@ const converRules = [
     },
   },
   {
+    // 早期绑定：dataIds 为单个对象或数组，每个变量生成一条绑定
     target: 'properties',
     source: 'form',
-    transform: (pen: any) => {
-      return (
-        pen.form?.map((item: any) => ({
-          label: item.name,
-          key: item.key,
-          type: item.type,
-          ...(item.dataId && { bind: { label: item.dataId.name, id: item.dataId.dataId } }),
-        })) ?? []
-      );
+    convert: (newPen: any, pen: any, report) => {
+      if (!Array.isArray(pen.form)) {
+        return;
+      }
+      newPen.properties = pen.form.flatMap((item: any) => {
+        const binds = [item.dataIds ?? []].flat().filter((bind: any) => bind?.dataId);
+        if (binds.length > 1) {
+          report('form', `属性 ${item.key} 绑定了多个变量，1.0 依赖 onBinds 合并，2.0 会依次覆盖`);
+        }
+        const property = { label: item.name, key: renameKey(item.key, report, pen), type: item.type };
+        return binds.length
+          ? binds.map((bind: any) => ({ ...property, bind: { id: bind.dataId, label: bind.name } }))
+          : [property];
+      });
     },
   },
   {
+    // 与 form 绑定按属性合并，同一属性以 realTimes 为准，没有绑定时用 form 补充
     target: 'properties',
     source: 'realTimes',
+    convert: (newPen: any, pen: any, report) => {
+      const formProps: any[] = newPen.properties ?? [];
+      const realTimes = (pen.realTimes ?? []).map((item: any) => {
+        const key = renameKey(item.key, report, pen);
+        const bind = item.bind?.id ? item.bind : formProps.find((prop) => prop.key === key)?.bind ?? item.bind;
+        return { ...item, key, ...(bind && { bind }) };
+      });
+      const keys = new Set(realTimes.map((item: any) => item.key));
+      newPen.properties = [...realTimes, ...formProps.filter((prop) => !keys.has(prop.key))];
+    },
   },
   {
     target: 'connectedLines',
@@ -476,13 +491,13 @@ const converRules = [
   },
 ];
 
-export function applyPenRules(newPen: any, pen: any) {
+export function applyPenRules(newPen: any, pen: any, report: ReportField) {
   for (const rule of converRules) {
     if (rule.source in pen || ['type'].includes(rule.source)) {
       if (rule.transform) {
-        newPen[rule.target] = rule.transform(pen);
+        newPen[rule.target] = rule.transform(pen, report);
       } else if (rule.convert) {
-        rule.convert(newPen, pen);
+        rule.convert(newPen, pen, report);
       } else {
         newPen[rule.target] = pen[rule.source];
       }

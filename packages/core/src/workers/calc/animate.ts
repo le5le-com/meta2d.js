@@ -770,6 +770,14 @@ function animate() {
 
         if (player.animation.cycle && player.counter > player.animation.cycle) {
           if (groupNodes.has(penId)) finishGroupPlayer(player);
+          // 下一个动画
+          if (player.animation.next) {
+            self.postMessage({
+              action: WorkerMessage.NextAnimation,
+              idorTag: player.animation.next,
+              currentAnimation: player.animation.nextAnimation ?? 0,
+            });
+          }
           delete players[penId];
           if (Object.keys(players).length === 0) {
             cancalAnimation();

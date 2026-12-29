@@ -1,12 +1,13 @@
 import { intPenCoordinates, Meta2dData } from '@meta2d/core';
-import { buildMeta2dData } from './canvas';
+import { buildMeta2dData, linkSendData } from './canvas';
 import { convertPens } from './pen';
 import { convertFits } from './fits';
-import { ReportUnconverted } from './report';
+import { convertPlatformBinds } from './platform';
+import { logUnconverted, ReportUnconverted, UnconvertedItem } from './report';
 
 /**
  * 1.0 图纸升级到 2.0，返回新数据，不修改传入的数据；已是 2.0 的数据原样返回。
- * @param onUnconverted 可选，每发现一项无法转换的内容时回调一次
+ * @param onUnconverted 可选，每发现一项无法转换的内容时回调一次；不传时汇总打印到控制台
  */
 export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted) {
   if (!needUpgrade(source)) {
@@ -17,7 +18,11 @@ export function dataUpgrade(source: any, onUnconverted?: ReportUnconverted) {
   data.pens ??= [];
   calcCoordinates(data, data.pens);
   // 1.0 自适应区域转成 2.0 透明容器，需在图元转换（绝对坐标、2.0 格式）之后执行
-  return buildMeta2dData(data, convertFits(data, convertPens(data.pens, onUnconverted)));
+  const items: UnconvertedItem[] = [];
+  const report = onUnconverted ?? ((item) => items.push(item));
+  const result = buildMeta2dData(data, convertFits(data, convertPens(data.pens, report)), report);
+  logUnconverted(items, data.name);
+  return result;
 }
 
 /** 1.0 组件升级到 2.0，规则同 dataUpgrade。 */
@@ -29,7 +34,13 @@ export function componentsUpgrade(source: any, onUnconverted?: ReportUnconverted
   const data = structuredClone(source);
   calcCoordinates(data, data.componentDatas);
   // convertPens 会生成新版图元数组，必须回写，否则原图元的 type 已在转换过程中被删除。
-  data.componentDatas = convertPens(data.componentDatas, onUnconverted);
+  const items: UnconvertedItem[] = [];
+  const report = onUnconverted ?? ((item) => items.push(item));
+  data.componentDatas = convertPens(data.componentDatas, report);
+  // 组件不带数据源，仅记录需要重新选择数据源的动作
+  linkSendData(data.componentDatas, [], report);
+  convertPlatformBinds(data.componentDatas);
+  logUnconverted(items, data.name);
   data.version = '2.0.0';
   return data;
 }
