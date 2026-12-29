@@ -7,6 +7,7 @@ import {
   cssToCanvasRadialGradient,
   deepClone,
   EventType,
+  Gradient,
   LineAnimationType,
   Pen,
   PenAction,
@@ -17,6 +18,7 @@ import {
 } from '@meta2d/core';
 import { applyPenRules } from './pen-rules';
 import { upgradeScript } from './script';
+import { ReportField, ReportUnconverted } from './report';
 
 // 提示函数是运行时缓存；升级只保留提示文字和脚本，由新版悬停时重新编译。
 const delProps = ['props','canvasLayer','zIndex', 'titleFn', 'tooltipFn'];
@@ -40,7 +42,7 @@ const convertFrames = (frames: any[], linear: boolean) => {
   });
 };
 
-const convertAnimations = (newPen: Pen, pen: any) => {
+const convertAnimations = (newPen: Pen, pen: any, report: ReportField) => {
   if (!pen.animations?.length) {
     if (!pen.type && pen.frames?.length) {
       newPen.animations = [
@@ -81,7 +83,8 @@ const convertAnimations = (newPen: Pen, pen: any) => {
       newPen.currentAnimation = 0;
     }
   } else if (pen.type) {
-    newPen.animations = pen.animations.map((item: any, index: number) => {
+    newPen.animations = [];
+    pen.animations.forEach((item: any, index: number) => {
       const animation: Animation = {
         name: item.name,
         lineAnimation: {
@@ -103,9 +106,14 @@ const convertAnimations = (newPen: Pen, pen: any) => {
       if (animation.lineAnimation) {
         if (item.lineAnimateType === 5) {
           if (item.lineAnimateTargetType === 0) {
+            const image = pen.lineAnimateImages?.[index];
+            if (!image) {
+              report('lineAnimateImages', `连线动画“${item.name || index + 1}”缺少图片，已跳过`);
+              return;
+            }
             animation.animate = '图片';
             animation.lineAnimation.type = LineAnimationType.Image;
-            animation.lineAnimation.image = pen.lineAnimateImages[index];
+            animation.lineAnimation.image = image;
           } else if (item.lineAnimateTargetType === 1) {
             animation.animate = '图标';
             animation.lineAnimation.type = LineAnimationType.Icon;
@@ -127,12 +135,17 @@ const convertAnimations = (newPen: Pen, pen: any) => {
         }
       }
       if (item.autoPlay) {
-        newPen.currentAnimation = index;
+        // 前面可能有动画被跳过，需使用新数组中的序号
+        newPen.currentAnimation = newPen.animations.length;
         newPen.autoPlay = true;
       }
-      return animation;
+      newPen.animations.push(animation);
     });
   } else {
+    // 2.0 暂不支持没有帧的动画（如环绕动画），原样带入会在播放时报错
+    pen.animations
+      .filter((item: any) => !item.frames?.length)
+      .forEach((item: any) => report('animations', `动画“${item.name || item.animate || ''}”没有动画帧，已跳过`));
     newPen.animations = pen.animations.filter((item: any) => item.frames?.length).map((item: any, index: number) => {
       const animation = {
         name: item.name,
@@ -450,10 +463,15 @@ const EventTypeMap: Record<string, EventType> = {
   reset: EventType.Reset,
 };
 
-// EventType.Message 需带上监听的消息名，2.0 按 event.message 建立消息索引
-const withMessage = (newEvent: any, event: any) => {
+// EventType.Message 需带上监听的消息名，2.0 按 event.message 建立消息索引；
+// 二次确认必须保留，否则升级后点击会直接执行动作
+const withEventOptions = (newEvent: any, event: any) => {
   if (newEvent.type === EventType.Message && event.message) {
     newEvent.message = event.message;
+  }
+  if (event.confirm) {
+    newEvent.confirm = true;
+    newEvent.confirmTitle = event.confirmTitle;
   }
   return newEvent;
 };
@@ -510,7 +528,7 @@ const convertEvents = (newPen: Pen, pen: any) => {
             newPen.events = [];
           }
           newPen.events.push(
-            withMessage(
+            withEventOptions(
               {
                 type: EventTypeMap[event.name],
                 name: event.name,
@@ -528,7 +546,7 @@ const convertEvents = (newPen: Pen, pen: any) => {
       for (let i = 0; i < pen.events.length; i++) {
         const event = pen.events[i];
         events.push(
-          withMessage(
+          withEventOptions(
             {
               type: EventTypeMap[event.name],
               name: event.name,
@@ -587,7 +605,33 @@ const convertTriggers = (newPen: Pen, pen: any) => {
   delete pen.triggers;
 };
 
-const convertGradientColors = (newPen: Pen, pen: any) => {
+/** 1.0 早期的起止颜色渐变，0 度为从左到右；CSS 渐变 90 度才是从左到右，因此角度加 90。 */
+const convertLegacyGradient = (from: string, to: string, angle: number, radius?: number): Gradient | undefined => {
+  if (!from || !to) {
+    return undefined;
+  }
+  const colorStops = [
+    { i: 0, color: from },
+    { i: 1, color: to },
+  ];
+  if (radius !== undefined) {
+    // 1.0 外圆半径为长边的一半，内圆半径为外圆的 radius 倍
+    return { type: 2, x0: 0.5, y0: 0.5, x1: 0.5, y1: 0.5, r0: radius / 2, r1: 0.5, colorStops };
+  }
+  // 仅借用坐标计算；颜色直接赋值，兼容 red 等颜色名
+  return { ...cssToCanvasLinerGradient(`linear-gradient(${(Number(angle) || 0) + 90}deg,#000 0%,#000 100%)`), colorStops };
+};
+
+/** 解析 1.0 渐变字符串；缺失或没有有效颜色时返回 undefined，由调用方回退为纯色。 */
+const parseGradient = (css: any, radial = false): Gradient | undefined => {
+  if (typeof css !== 'string') {
+    return undefined;
+  }
+  const gradient = radial ? cssToCanvasRadialGradient(css) : cssToCanvasLinerGradient(css);
+  return gradient?.colorStops?.length ? gradient : undefined;
+};
+
+const convertGradientColors = (newPen: Pen, pen: any, report: ReportField) => {
   if (pen.progressGradientColors) {
     newPen.progressColors = [
       {
@@ -604,36 +648,59 @@ const convertGradientColors = (newPen: Pen, pen: any) => {
     ];
   }
 
+  if (pen.backgroundImage) {
+    report('backgroundImage', '2.0 不加载图元背景图片，按纯色背景显示');
+  }
+
   if (pen.strokeType === 1) {
-    newPen.lineGradient = cssToCanvasLinerGradient(pen.lineGradientColors);
+    newPen.lineGradient = pen.lineGradientColors
+      ? parseGradient(pen.lineGradientColors)
+      : convertLegacyGradient(pen.lineGradientFromColor, pen.lineGradientToColor, pen.lineGradientAngle);
+    if (!newPen.lineGradient) {
+      newPen.color = pen.color;
+      report('lineGradientColors', '线条渐变缺失或无法解析，已改为纯色');
+    }
   } else if (pen.strokeType === 2) {
   } else {
     newPen.color = pen.color;
   }
 
-  if (pen.bkType === 1&&pen.name!=='text') {
-    newPen.gradient = cssToCanvasLinerGradient(pen.gradientColors);
-    newPen.bkType = BackgroundType.LinearGradient;
-  } else if (pen.bkType === 2&&pen.name!=='text') {
-    const gradient = pen.gradientColors ? cssToCanvasRadialGradient(pen.gradientColors) : undefined;
+  if ((pen.bkType === 1 || pen.bkType === 2) && pen.name !== 'text') {
+    const radial = pen.bkType === 2;
+    let gradient: Gradient | undefined;
+    if (pen.gradientColors) {
+      gradient = parseGradient(pen.gradientColors, radial);
+      if (gradient && radial) {
+        gradient.r1 = pen.gradientRadius;
+      }
+    } else {
+      gradient = convertLegacyGradient(
+        pen.gradientFromColor,
+        pen.gradientToColor,
+        pen.gradientAngle,
+        radial ? pen.gradientRadius || 0 : undefined,
+      );
+    }
     if (gradient) {
-      gradient.r1 = pen.gradientRadius;
       newPen.gradient = gradient;
-      newPen.bkType = BackgroundType.RadialGradient;
+      newPen.bkType = radial ? BackgroundType.RadialGradient : BackgroundType.LinearGradient;
     } else {
       // 渐变值缺失或无法解析时，回退为纯色背景，避免整张图纸打不开
       newPen.background = pen.background;
       newPen.bkType = BackgroundType.Color;
+      report('gradientColors', '背景渐变缺失或无法解析，已改为纯色');
     }
   } else {
     newPen.background = pen.background;
     newPen.bkType = BackgroundType.Color;
   }
 
-  if (pen.textType === 1) {
-    newPen.textGradient = cssToCanvasLinerGradient(pen.textGradientColors);
-  } else if (pen.textType === 2) {
-    newPen.textGradient = cssToCanvasRadialGradient(pen.textGradientColors);
+  if (pen.textType === 1 || pen.textType === 2) {
+    newPen.textGradient = parseGradient(pen.textGradientColors, pen.textType === 2);
+    if (!newPen.textGradient) {
+      newPen.textColor = pen.textColor;
+      report('textGradientColors', '文字渐变缺失或无法解析，已改为纯色');
+    }
   } else {
     newPen.textColor = pen.textColor;
   }
@@ -649,6 +716,12 @@ const convertGradientColors = (newPen: Pen, pen: any) => {
   delete pen.textType;
   delete pen.textColor;
   delete pen.textGradientColors;
+  delete pen.gradientFromColor;
+  delete pen.gradientToColor;
+  delete pen.gradientAngle;
+  delete pen.lineGradientFromColor;
+  delete pen.lineGradientToColor;
+  delete pen.lineGradientAngle;
 };
 
 /** 将 1.0 的普通按钮和状态按钮转换为 2.0 button 图元。 */
@@ -979,7 +1052,30 @@ const sortPensByHierarchy = (pens: any[]) => {
   return orderedPens;
 };
 
-export function convertPens(pens: any[]) {
+/** 图元转换失败时只保留的基础字段，保证位置、父子和连线关系不丢。 */
+const basicProps = [
+  'id', 'parentId', 'children', 'tags', 'name', 'type', 'lineName', 'description', 'x', 'y', 'width', 'height',
+  'rotate', 'visible', 'text', 'color', 'background', 'lineWidth', 'image', 'pathId',
+];
+
+const convertBasicPen = (pen: any) => {
+  const basic: any = {};
+  basicProps.forEach((key) => {
+    if (pen[key] !== undefined) {
+      basic[key] = pen[key];
+    }
+  });
+  ['anchors', 'connectedLines'].forEach((key) => {
+    if (Array.isArray(pen[key])) {
+      basic[key] = pen[key].filter(Boolean);
+    }
+  });
+  const newPen: any = {};
+  applyPenRules(newPen, basic);
+  return removeUndefinedProperties(Object.assign(newPen, basic));
+};
+
+export function convertPens(pens: any[], onUnconverted?: ReportUnconverted) {
   const sortedPens = sortPensByHierarchy(pens);
 
   // 用于收集所有需要删除的子图元 ID
@@ -989,31 +1085,45 @@ export function convertPens(pens: any[]) {
   sortedPens.forEach(({ pen }, index) => {
     // 保留原方法对入参数组的原地排序行为，兼容忽略返回值的调用场景。
     pens[index] = pen;
-    const newPen: any = {};
-    // 1.0 没有 customType 按钮标识：mouseDownValid 表示普通按钮，switch 表示状态按钮。
-    const isButton = pen.mouseDownValid === true || pen.switch === true;
-    const oldBkType = pen.bkType;
-    convertAnimations(newPen, pen);
-    convertEvents(newPen, pen);
-    convertTriggers(newPen, pen);
-    convertGradientColors(newPen, pen);
-    applyPenRules(newPen, pen);
-    convertButton(newPen, pen, isButton, oldBkType); // 按钮转换
-    const childrenToDelete = convertTablePlus(newPen, pen);
-    // 收集需要删除的子图元 ID
-    childrenToDelete.forEach((id) => allChildrenToDelete.add(id));
-    Object.assign(newPen, pen);
-    removeUndefinedProperties(newPen);
-    if (newPen.type === 'text') {
-      delete newPen.background;
+    // 转换过程会逐个删除旧字段，浅拷贝一份用于失败时恢复基础信息
+    const source = { ...pen };
+    const report: ReportField = (field, reason) =>
+      onUnconverted?.({ penId: source.id, penName: source.name, field, reason });
+    try {
+      newPens.push(convertPen(pen, report, allChildrenToDelete));
+    } catch (error) {
+      // 单个图元出错不影响整张图纸
+      report('pen', `转换失败，仅保留基础信息：${error instanceof Error ? error.message : error}`);
+      newPens.push(convertBasicPen(source));
     }
-    delProps.forEach((prop) => {
-      delete newPen[prop];
-    });
-
-    newPens.push(newPen);
   });
 
   // 从 newPens 中过滤掉需要删除的子图元
   return newPens.filter((pen) => !allChildrenToDelete.has(pen.id));
 }
+
+const convertPen = (pen: any, report: ReportField, allChildrenToDelete: Set<string>) => {
+  const newPen: any = {};
+  // 1.0 没有 customType 按钮标识：mouseDownValid 表示普通按钮，switch 表示状态按钮。
+  const isButton = pen.mouseDownValid === true || pen.switch === true;
+  const oldBkType = pen.bkType;
+  convertAnimations(newPen, pen, report);
+  convertEvents(newPen, pen);
+  convertTriggers(newPen, pen);
+  convertGradientColors(newPen, pen, report);
+  applyPenRules(newPen, pen);
+  convertButton(newPen, pen, isButton, oldBkType); // 按钮转换
+  const childrenToDelete = convertTablePlus(newPen, pen);
+  // 收集需要删除的子图元 ID
+  childrenToDelete.forEach((id) => allChildrenToDelete.add(id));
+  Object.assign(newPen, pen);
+  removeUndefinedProperties(newPen);
+  if (newPen.type === 'text') {
+    delete newPen.background;
+  }
+  delProps.forEach((prop) => {
+    delete newPen[prop];
+  });
+
+  return newPen;
+};

@@ -4,6 +4,8 @@ import { upgradeScript } from './script';
 export function buildMeta2dData(data: any, pens: Pen[]): Meta2dData {
   return {
     id: data.id,
+    // 标记为已升级，避免再次打开时重复转换
+    version: '2.0.0',
     name: data.name,
     pens,
     x: 0,

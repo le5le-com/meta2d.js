@@ -1,6 +1,5 @@
 /** 将旧版脚本中的 Meta2d 参数名迁移为 2.0 版本格式。 */
 export function upgradeScript(script?: string): string | undefined {
-  console.log("进入升级脚本函数", script);
   if (!script) {
     return script;
   }
