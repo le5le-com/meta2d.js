@@ -4905,7 +4905,16 @@ export class Meta2d extends HTMLElement {
     e.preventDefault();
     // e.stopPropagation();
 
-    this.keydownFns[e.key] && this.keydownFns[e.key].call(this, e);
+    let fn = this.keydownFns[e.key];
+    // macOS 按住 ⌥ 或使用中文输入法时，[ ] 的 e.key 会变成其他字符，这里按物理键位兜底
+    if (!fn && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+      if (e.code === 'BracketLeft') {
+        fn = this.keydownFns['['];
+      } else if (e.code === 'BracketRight') {
+        fn = this.keydownFns[']'];
+      }
+    }
+    fn && fn.call(this, e);
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
