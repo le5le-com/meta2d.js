@@ -615,9 +615,16 @@ const convertGradientColors = (newPen: Pen, pen: any) => {
     newPen.gradient = cssToCanvasLinerGradient(pen.gradientColors);
     newPen.bkType = BackgroundType.LinearGradient;
   } else if (pen.bkType === 2&&pen.name!=='text') {
-    newPen.gradient = cssToCanvasRadialGradient(pen.gradientColors);
-    newPen.gradient.r1 = pen.gradientRadius;
-    newPen.bkType = BackgroundType.RadialGradient;
+    const gradient = pen.gradientColors ? cssToCanvasRadialGradient(pen.gradientColors) : undefined;
+    if (gradient) {
+      gradient.r1 = pen.gradientRadius;
+      newPen.gradient = gradient;
+      newPen.bkType = BackgroundType.RadialGradient;
+    } else {
+      // 渐变值缺失或无法解析时，回退为纯色背景，避免整张图纸打不开
+      newPen.background = pen.background;
+      newPen.bkType = BackgroundType.Color;
+    }
   } else {
     newPen.background = pen.background;
     newPen.bkType = BackgroundType.Color;
