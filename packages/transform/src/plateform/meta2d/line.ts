@@ -35,7 +35,14 @@ export function applyLineTransform(
   lines: PenLike | PenLike[],
   options: PerspectiveOptions = {}
 ): PenLike[] {
-  const { x = 0, y = 0, z = 0, dist = 1000, center } = options;
+  const {
+    x = 0,
+    y = 0,
+    z = 0,
+    dist = 1000,
+    center,
+    perspective = true,
+  } = options;
   const pens = (Array.isArray(lines) ? lines : [lines]).filter(Boolean);
 
   // 收集可用连线及其原始锚点（当前画布存储坐标，首次调用时建立快照）
@@ -69,17 +76,34 @@ export function applyLineTransform(
       x,
       y,
       z,
-      dist
+      dist,
+      perspective
     ) as WorldAnchor[];
 
     // 贝塞尔控制点（prev / next）同样需要变换
     transformed.forEach((pt, index) => {
       const o = origin[index];
       if (o.prev) {
-        pt.prev = perspectiveTransform([{ ...o.prev }], c, x, y, z, dist)[0];
+        pt.prev = perspectiveTransform(
+          [{ ...o.prev }],
+          c,
+          x,
+          y,
+          z,
+          dist,
+          perspective
+        )[0];
       }
       if (o.next) {
-        pt.next = perspectiveTransform([{ ...o.next }], c, x, y, z, dist)[0];
+        pt.next = perspectiveTransform(
+          [{ ...o.next }],
+          c,
+          x,
+          y,
+          z,
+          dist,
+          perspective
+        )[0];
       }
     });
 

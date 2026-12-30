@@ -6,6 +6,7 @@ export * from "./grid";
 /**
  * @description 透视变换
  * 令z轴为0
+ * @param perspective 是否启用近大远小透视缩放，false 时仅旋转不做深度缩放
  * */
 export function perspectiveTransform(
   points: Point[],
@@ -13,7 +14,8 @@ export function perspectiveTransform(
   angleX: number,
   angleY: number,
   angleZ: number,
-  dist: number
+  dist: number,
+  perspective = true
 ) {
 
   return points.map(point => {
@@ -26,6 +28,16 @@ export function perspectiveTransform(
     let vec = new Vector3D(x, y, 0)
 
     vec = vec.rotateX(radX).rotateY(radY).rotateZ(radZ)
+
+    // 关闭近大远小：不做深度缩放，直接返回旋转后的坐标
+    if (!perspective) {
+      return {
+        ...point,
+        x: vec.x + center.x,
+        y: vec.y + center.y,
+        scale: 1,
+      };
+    }
 
     const scale = dist / (dist + vec.z);
     const projectedX = vec.x * scale;
