@@ -819,6 +819,18 @@ const convertGradientColors = (newPen: Pen, pen: any, report: ReportField) => {
     newPen.color = pen.color;
   }
 
+  // 1.0 未启用渐变类型时，background 也可直接写线性渐变字符串；未设置 bkType 时 gradientColors 优先
+  if (
+    !pen.bkType &&
+    pen.name !== 'text' &&
+    typeof pen.background === 'string' &&
+    /^\s*linear-gradient\s*\(/.test(pen.background)
+  ) {
+    pen.gradientColors = (pen.bkType !== 0 && pen.gradientColors) || pen.background.trim();
+    pen.bkType = 1;
+    delete pen.background;
+  }
+
   if ((pen.bkType === 1 || pen.bkType === 2) && pen.name !== 'text') {
     const radial = pen.bkType === 2;
     let gradient: Gradient | undefined;

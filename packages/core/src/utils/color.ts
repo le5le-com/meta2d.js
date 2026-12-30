@@ -141,7 +141,8 @@ export function cssToCanvasLinerGradient(css: string): Gradient {
   const dy = Math.sin(rad - Math.PI / 2);
 
   // 起点中心在画布中心，根据dx,dy伸展到边界
-  const halfDiag = Math.SQRT2 / 2;
+  // 半长随角度变化：水平/垂直为 0.5，45° 为 0.707，保证首尾色标落在边界上
+  const halfDiag = (Math.abs(dx) + Math.abs(dy)) / 2;
 
   const cx = 0.5;
   const cy = 0.5;
