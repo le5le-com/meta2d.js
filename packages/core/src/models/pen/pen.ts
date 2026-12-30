@@ -137,6 +137,7 @@ export interface Pen extends Rect {
   disableInput?: boolean; //禁止输入
   disableRotate?: boolean; //禁止旋转
   disableSize?: boolean; //禁止调整大小
+  disableResizeChildren?: boolean; //调整容器大小时，子图元大小和位置保持不变；开启 flex 布局后不生效，以布局为准
   disableAnchor?: boolean; //禁用锚点
   disabledColor?: string; //禁用颜色
   disabledBackground?: string; //禁用背景色

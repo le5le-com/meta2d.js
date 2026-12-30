@@ -217,6 +217,27 @@ function c(this: Meta2d, e: KeyboardEvent) {
     void this.onCopy(e);
     return;
   }
+  // 编辑态按住 C 配合框选创建容器（松开 C 取消，见 releaseContainerSelectKey）
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && this.options.mode === Mode.Edit) {
+    this.containerSelectKeyDown = true;
+  }
+}
+
+/** 松开 C：清除按住状态；正在框选创建容器时取消（清掉选框和按下状态，不创建容器）。返回 true 表示已取消 */
+export function releaseContainerSelectKey(this: Meta2d, e: KeyboardEvent): boolean {
+  if (e.key !== 'c' && e.key !== 'C' && e.code !== 'KeyC') {
+    return false;
+  }
+  this.containerSelectKeyDown = false;
+  if (!this.containerSelecting) {
+    return false;
+  }
+
+  this.containerSelecting = false;
+  this.mousedown = undefined;
+  this.hoverWorker.postMessage({ action: WorkerMessage.SelectPens });
+  this.interactionStateMachine.transition(InteractionMode.None);
+  return true;
 }
 
 function d(this: Meta2d, e: KeyboardEvent) {

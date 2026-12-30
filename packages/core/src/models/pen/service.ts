@@ -1045,6 +1045,11 @@ export function resizePen(
 
   update?.push(patchClone(pen, { container: pen.container, patchFlag }));
 
+  // 配置了调整容器大小时子图元保持不变：容器自身缩放，子图元既不缩放也不平移
+  if (pen.children && pen.disableResizeChildren) {
+    return;
+  }
+
   // 滚动容器：子图元保持自身尺寸，只跟着视口左上角平移；容器比内容小时由滚动查看
   if (pen.children && isClipContainer(pen) && !isFlexContainer(pen)) {
     const c = pen.container;

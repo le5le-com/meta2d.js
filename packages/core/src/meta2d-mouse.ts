@@ -241,6 +241,18 @@ export function handleMouseDown(this: Meta2d, e: MouseEvent) {
     }
   }
 
+  // 0. 编辑态按住 C + 左键：开始框选创建容器（不进入其他选择/拖拽流程）
+  if (
+    e.button === 0 &&
+    this.options.mode === Mode.Edit &&
+    this.containerSelectKeyDown &&
+    e.target === this.topElement
+  ) {
+    this.containerSelecting = true;
+    this.clearActive();
+    return;
+  }
+
   // 1. 连线中鼠标按下：新增锚点、完成连线等
   if (handleDrawingLineDown.call(this)) {
     return;
@@ -1373,7 +1385,10 @@ export function handleMouseMove(this: Meta2d, e: MouseEvent): void {
     ) {
       return;
     }
-    if (
+    if (this.containerSelecting) {
+      // C 框选创建容器：始终按框选处理，不拖拽图元
+      this.interactionStateMachine.transition(InteractionMode.CanvasSelectPens);
+    } else if (
       this.activePens.length &&
       (this.activePens[0].id === this.hover?.id || pointInRect(this.mousedown, this.activeBoundary))
     ) {
@@ -1682,6 +1697,7 @@ export function handleMouseUp(this: Meta2d, e: MouseEvent): void {
 
   this.interactionStateMachine.transition(InteractionMode.None);
   this.mousedown = undefined;
+  this.containerSelecting = false;
 }
 
 /**
@@ -2004,6 +2020,15 @@ export function selectPens(this: Meta2d, e: { x: number; y: number }) {
 }
 
 export function selectPensDone(this: Meta2d, e: { x: number; y: number }) {
+  // C + 框选：松开鼠标时若快捷键仍按住则创建容器，否则取消（keyup 时已清理）
+  if (this.containerSelecting) {
+    this.containerSelecting = false;
+    if (this.containerSelectKeyDown) {
+      this.createContainerFromSelection(e);
+    }
+    return;
+  }
+
   const viewLeft = Math.min(this.mousedown.x, e.x);
   const viewTop = Math.min(this.mousedown.y, e.y);
   const viewRight = Math.max(this.mousedown.x, e.x);

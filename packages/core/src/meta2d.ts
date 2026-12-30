@@ -26,7 +26,7 @@ import {
   collaboratePageKeys,
   defaultOptions,
 } from './const';
-import { KeydownFns, translatePens } from './meta2d-keyevent';
+import { KeydownFns, releaseContainerSelectKey, translatePens } from './meta2d-keyevent';
 import { loadImages, messageFns, perfWaiters } from './meta2d-message';
 import { PerfReport } from './perf/types';
 import { probe } from './perf/probe';
@@ -93,6 +93,7 @@ import {
   planToFrontOrBack,
   planAppendToParent,
   isFlexContainer,
+  isTinyPen,
   relayoutFlexContainers,
   FlexRelayoutKeys,
   fitAxis,
@@ -411,6 +412,11 @@ export class Meta2d extends HTMLElement {
   addCaches?: Pen[]; // 拖拽到画布上的图元临时缓存
   dragStart?: { x: number; y: number };
   dropPen?: Pen;
+
+  /** 编辑态按住 C 键：配合框选创建容器，松开 C 取消 */
+  containerSelectKeyDown = false;
+  /** 正在按住 C 键框选创建容器（松开鼠标前完成才创建） */
+  containerSelecting = false;
 
   textBoxs: any = {}; // 文字实际的绘画区域。主要用于文字溢出，当文字溢出时，textBoxs将超出textRects
 
@@ -3760,12 +3766,13 @@ export class Meta2d extends HTMLElement {
         const child = this.penMap.get(id);
         if (!child) continue;
         const childValue: IValue = { id: child.id };
-        if (hasGeometryUpdate && !angle && isClipContainer(pen)) {
+        if (hasGeometryUpdate && !angle && !pen.disableResizeChildren && isClipContainer(pen)) {
           // 滚动容器：子图元保持自身尺寸，只跟着视口左上角平移；容器比内容小时由滚动查看
           const c = pen.container;
           childValue.x = child.x + newRect.x + newRect.width * c.x - pen.x - pen.width * c.x;
           childValue.y = child.y + newRect.y + newRect.height * c.y - pen.y - pen.height * c.y;
-        } else if (hasGeometryUpdate) {
+        } else if (hasGeometryUpdate && !(pen.disableResizeChildren && !angle)) {
+          // disableResizeChildren：调整容器大小时子图元保持不变（普通容器不缩放、滚动容器不平移）
           const start = { x: child.x, y: child.y };
           const end = { x: child.x + child.width, y: child.y + child.height };
           // 复用锚点的矩形映射；原组合宽或高为零时只平移该轴，避免产生无穷值。
@@ -4442,6 +4449,133 @@ export class Meta2d extends HTMLElement {
     return { changed: plan.size };
   }
 
+  /**
+   * C + 框选创建基础容器（矩形节点，边框和背景透明）：
+   * - 完全在框选区域内的顶层图元自动加入容器，容器取这些图元的整数最小外接矩形；
+   * - 框选内没有图元时，选区至少一边 > 300 且另一边 > 20 才创建选区大小的空容器，否则废弃。
+   */
+  createContainerFromSelection(e: { x: number; y: number }) {
+    const start = this.mousedown;
+    if (!start) {
+      return;
+    }
+    const left = Math.min(start.x, e.x);
+    const top = Math.min(start.y, e.y);
+    const right = Math.max(start.x, e.x);
+    const bottom = Math.max(start.y, e.y);
+
+    // 只收顶层图元，过滤逻辑与普通框选一致
+    const targets: Pen[] = [];
+    for (const pen of this.penMap.values()) {
+      if (pen.parentId || pen.locked || pen.visible === false || isTinyPen(pen) || this.getPenOccupier(pen)) {
+        continue;
+      }
+      const ex = pen.ex ?? pen.x + pen.width;
+      const ey = pen.ey ?? pen.y + pen.height;
+      if (pen.x >= left && ex <= right && pen.y >= top && ey <= bottom) {
+        targets.push(pen);
+      }
+    }
+
+    let rect: Rect;
+    if (targets.length) {
+      // 容器为所有子图元所占区域的最小外接矩形，向外取整保证完全覆盖
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const pen of targets) {
+        minX = Math.min(minX, pen.x);
+        minY = Math.min(minY, pen.y);
+        maxX = Math.max(maxX, pen.ex ?? pen.x + pen.width);
+        maxY = Math.max(maxY, pen.ey ?? pen.y + pen.height);
+      }
+      const x = Math.floor(minX);
+      const y = Math.floor(minY);
+      rect = { x, y, width: Math.ceil(maxX) - x, height: Math.ceil(maxY) - y };
+    } else {
+      // 空选集：选区太小时视为误操作，不创建
+      const width = right - left;
+      const height = bottom - top;
+      if (!((width > 300 && height > 20) || (height > 300 && width > 20))) {
+        return;
+      }
+      const x = Math.floor(left);
+      const y = Math.floor(top);
+      rect = { x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y };
+    }
+
+    const beforeBoundary = structuredClone(this.activeBoundary);
+    const beforeUpdate: Pen[] = [];
+    const update: Pen[] = [];
+    const containerId = s8();
+    const childIds = targets.map((pen) => pen.id);
+    const containerPen: Pen = {
+      id: containerId,
+      name: 'Container',
+      type: 'rectangle',
+      category: PenCategory.Node,
+      rotate: 0,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      ex: rect.x + rect.width,
+      ey: rect.y + rect.height,
+      pivot: {
+        x: rect.x + rect.width / 2,
+        y: rect.y + rect.height / 2,
+      },
+      children: childIds,
+      container: { x: 0, y: 0, width: 1, height: 1 },
+      color: 'transparent', // 边框透明
+      background: 'transparent', // 背景透明
+      disableResizeChildren: true, // 调整容器大小时子图元大小不变化
+    };
+
+    if (targets.length) {
+      const plan = planGroup(this.penMap, containerPen, targets);
+      containerPen.index = plan.get(containerId);
+      const memberIds = new Set(childIds);
+      for (const [id, index] of plan) {
+        const pen = this.penMap.get(id);
+        if (!pen) {
+          continue;
+        }
+        beforeUpdate.push(patchClone(pen, { parentId: pen.parentId, index: pen.index, patchFlag: PatchFlag.Index }));
+        pen.index = index;
+        memberIds.has(id) && (pen.parentId = containerId);
+        update.push(patchClone(pen, { parentId: pen.parentId, index, patchFlag: PatchFlag.Index }));
+      }
+    } else {
+      // 空容器放到所有图元的最上层
+      let maxIndex = -1;
+      for (const pen of this.penMap.values()) {
+        maxIndex = Math.max(maxIndex, pen.index ?? 0);
+      }
+      containerPen.index = maxIndex + 1;
+    }
+
+    const boundary = getBoundary([containerPen], this.textBoxs);
+    this.patch([containerPen], undefined, beforeUpdate, update);
+    this.pushAction({
+      add: [structuredClone(containerPen)],
+      beforeUpdate,
+      update,
+      beforeBoundary,
+      boundary,
+    });
+
+    if (this.collaborate) {
+      this.utilityWorker.postMessage({
+        action: WorkerMessage.Patch,
+        patch: { add: [containerPen], beforeUpdate, update },
+      });
+    }
+
+    this.active([containerPen], boundary);
+  }
+
   group(pens?: Pen[], showChild?: number) {
     let targets = pens?.length ? pens : this.activePens;
     targets = targets?.filter((pen) => !pen.parentId && !pen.locked && pen.visible !== false);
@@ -4929,6 +5063,11 @@ export class Meta2d extends HTMLElement {
   private onKeyUp = (e: KeyboardEvent) => {
     e.preventDefault();
     e.stopPropagation();
+
+    // 松开 C：取消未完成的框选创建容器
+    if (releaseContainerSelectKey.call(this, e)) {
+      return;
+    }
 
     // 放大镜采用按键切换模式，松开 Z 时继续保持当前状态。
     if (this.interactionStateMachine.state === InteractionMode.CanvasMagnifier) {
