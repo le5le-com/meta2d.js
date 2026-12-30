@@ -24,7 +24,15 @@ export function applyNodeTransform(
   nodes: PenLike | PenLike[],
   options: PerspectiveOptions = {}
 ): PenLike[] {
-  const { x = 0, y = 0, z = 0, dist = 1000, center, rotate = true } = options;
+  const {
+    x = 0,
+    y = 0,
+    z = 0,
+    dist = 1000,
+    center,
+    rotate = true,
+    perspective = true,
+  } = options;
   const pens = (Array.isArray(nodes) ? nodes : [nodes]).filter(Boolean);
   const { scale, origin: viewOrigin } = getScaleOrigin(meta2d);
 
@@ -52,7 +60,15 @@ export function applyNodeTransform(
   }
 
   for (const { pen, origin } of items) {
-    const projected = perspectiveTransform(rectCorners(origin), c, x, y, z, dist);
+    const projected = perspectiveTransform(
+      rectCorners(origin),
+      c,
+      x,
+      y,
+      z,
+      dist,
+      perspective
+    );
     let next: { x: number; y: number; width: number; height: number; rotate: number };
     if (rotate) {
       next = calcProjectedQuad(projected, origin.rotate || 0);

@@ -59,6 +59,7 @@ export function createGridBackground(
     y = 0,
     z = 0,
     dist = 1000,
+    perspective = true,
     center,
     spacing = 60,
     lineColor = "rgba(140,170,230,0.35)",
@@ -95,8 +96,8 @@ export function createGridBackground(
   }
 
   // 世界平面（z=0）上以 center 为中心的网格线，
-  // 范围取对角线 + 视距，保证大倾角下仍铺满画面
-  const extent = Math.hypot(width, height) + dist;
+  // 范围取对角线 + 视距，保证大倾角下仍铺满画面（关闭透视缩放时无需额外视距余量）
+  const extent = Math.hypot(width, height) + (perspective ? dist : 0);
   const step = spacing / 2; // 采样步长，兼顾近裁剪面处的截断
   const lines: Point[][] = [];
   for (let i = -extent; i <= extent; i += spacing) {
@@ -112,7 +113,7 @@ export function createGridBackground(
   ctx.strokeStyle = lineColor;
   ctx.lineWidth = lineWidth;
   for (const line of lines) {
-    const projected = perspectiveTransform(line, c, x, y, z, dist);
+    const projected = perspectiveTransform(line, c, x, y, z, dist, perspective);
     ctx.beginPath();
     let drawing = false;
     for (const p of projected) {

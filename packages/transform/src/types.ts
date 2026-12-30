@@ -65,6 +65,7 @@ export interface PerspectiveOptions {
   dist?: number; // 视距，默认 1000，越小透视变形越强
   center?: Point; // 环绕中心点（画布世界坐标），缺省时取所有目标图元原始位置的总包围盒中心（统一中心）
   rotate?: boolean; // 普通图元是否应用视角产生的旋转（取投影四边形顶边倾角的近似值），默认 true；仅对普通图元生效
+  perspective?: boolean; // 是否启用“近大远小”透视缩放，默认 true；设为 false 时仅旋转、不随深度缩放（正交效果，此时 dist 不生效）
   animation?: boolean | AnimationOptions; // 视角切换动画：从当前视角平滑过渡到目标视角，true 使用默认配置
 }
 
