@@ -164,6 +164,26 @@ export function cssToCanvasLinerGradient(css: string): Gradient {
   return gradient;
 }
 
+/**
+ * 兼容旧图纸：早期 cssToCanvasLinerGradient 把渐变轴固定为对角线长（√2），首尾色标会落到图元外。
+ * 旧坐标的特征是中心在 (0.5, 0.5) 且轴长为 √2，命中时按角度缩短；其他渐变原样返回，不修改传入对象。
+ */
+export function fixLegacyLinearGradient(gradient: Gradient): Gradient {
+  const { type, x0 = NaN, y0 = NaN, x1 = NaN, y1 = NaN } = gradient;
+  if (type === 2 || ![x0, y0, x1, y1].every(Number.isFinite)) {
+    return gradient;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-4;
+  if (!near(x0 + x1, 1) || !near(y0 + y1, 1) || !near(Math.hypot(dx, dy), Math.SQRT2)) {
+    return gradient;
+  }
+  // 新轴半长系数：水平/垂直缩短到 0.5，45° 保持 0.707 不变
+  const half = (Math.abs(dx) + Math.abs(dy)) / 4;
+  return { ...gradient, x0: 0.5 - dx * half, y0: 0.5 - dy * half, x1: 0.5 + dx * half, y1: 0.5 + dy * half };
+}
+
 // css的线性渐变转换为canvas的渐变渐变
 // 受限于当前颜色控件，坐标基准点固定是中点(0.5, 0.5)，首尾两个位置百分比（0~1）作为内外圆心的偏移距离，不考虑半径大小
 // 偏移方向由 deg 角度决定（从中点出发）

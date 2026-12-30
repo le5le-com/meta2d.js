@@ -5,6 +5,7 @@ import { BackgroundType, PatchFlag, PenCategory, TextAlign, TextVertical, TextWr
 import { Pen } from './pen';
 import { rotateVector } from '../../math';
 import { s8 } from '../../utils';
+import { fixLegacyLinearGradient } from '../../utils/color';
 import { fontCacheSuffix } from '../../utils/font';
 import { Gradient, IValue } from './types';
 import { GradientType, Align } from './const';
@@ -352,6 +353,7 @@ export function createGradient(
   gradientConfig: Gradient
 ): CanvasGradient {
   let gradient: CanvasGradient;
+  gradientConfig = fixLegacyLinearGradient(gradientConfig);
 
   // 渐变参数均为可选，缺省时补默认值，避免 undefined 参与运算得到 NaN
   const x0 = x + w * (gradientConfig.x0 ?? 0);
