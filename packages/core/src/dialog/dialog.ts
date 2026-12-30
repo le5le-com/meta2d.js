@@ -16,6 +16,8 @@ interface DialogStyle{
   closeRight?:number;
   relative?:boolean; // 是否相对于图元
   pen?:Pen; // dialog 所属的图元
+  modal?:boolean; // 是否模态，默认 true；非模态时无遮罩，不阻挡底层交互
+  draggable?:boolean; // 是否允许通过标题栏拖拽，默认 false
 }
 
 export class Dialog {
@@ -32,11 +34,16 @@ export class Dialog {
   dialogMeta2d: Meta2d;
   store: Meta2dStore;
   data:any;
+  header: HTMLElement;
+  dragBar: HTMLElement; // 无标题时的透明拖动条
+  draggable = false;
+  static zIndex = 9999; // 多弹窗共享的层级计数，用于置顶
   constructor(public parentElement: HTMLElement, store: Meta2dStore) {
     this.store = store;
     this.box = document.createElement('div');
     this.dialog = document.createElement('div');
-    let header = document.createElement('div');
+    const header = document.createElement('div');
+    this.header = header;
     this.title = document.createElement('div');
     this.close = document.createElement('span');
     this.close.innerHTML = `
@@ -51,7 +58,9 @@ export class Dialog {
     this.iframe = document.createElement('iframe');
     this.iframe.setAttribute('frameborder', '0');
     this.meta2dDiv = document.createElement('div');
+    this.dragBar = document.createElement('div');
 
+    this.dragBar.className = 'meta2d-dialog-drag';
     this.box.className = 'meta2d-dialog_mask';
     this.dialog.className = 'meta2d-dialog';
     this.body.className = 'meta2d-dialog_body';
@@ -65,6 +74,7 @@ export class Dialog {
     this.body.appendChild(this.iframe);
     this.body.appendChild(this.meta2dDiv);
     this.dialog.appendChild(header);
+    this.dialog.appendChild(this.dragBar);
     this.dialog.appendChild(this.body);
     this.box.appendChild(this.dialog);
     parentElement.appendChild(this.box);
@@ -80,6 +90,10 @@ export class Dialog {
     this.close.onclick = () => {
       this.hide();
     };
+    header.onpointerdown = this.onDragStart;
+    this.dragBar.onpointerdown = this.onDragStart;
+    // 点击弹窗任意位置置顶（iframe 内部点击无法冒泡到此处）
+    this.dialog.addEventListener('pointerdown', this.bringToFront);
 
     let sheet: any;
     for (let i = 0; i < document.styleSheets.length; i++) {
@@ -163,6 +177,23 @@ export class Dialog {
         }`
       );
       sheet.insertRule(
+        `.meta2d-dialog-drag{
+          display: none;
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 100%;
+          height: 16px;
+          cursor: move;
+          z-index: 998;
+        }`
+      );
+      sheet.insertRule(
+        `.meta2d-dialog-drag:hover{
+          background: rgba(255, 255, 255, 0.1);
+        }`
+      );
+      sheet.insertRule(
         `.meta2d-dialog_body{
           width: 100%;
           height: 100%;
@@ -217,6 +248,18 @@ export class Dialog {
       this.dialog.style.transform = `translate(${x === '50%' ? '-50%' : 0}, ${y === '50%' ? '-50%' : 0})`;
       this.box.style.background = rect.maskBackground || '#0000006f';
     }
+    // 非模态：遮罩透明且不响应事件，仅弹窗本身可交互
+    const modal = rect?.modal !== false;
+    this.box.style.pointerEvents = modal ? 'auto' : 'none';
+    this.dialog.style.pointerEvents = 'auto';
+    if (!modal) {
+      this.box.style.background = 'transparent';
+    }
+    this.draggable = !!rect?.draggable;
+    this.header.style.cursor = this.draggable ? 'move' : '';
+    // 无标题时标题栏不可见，用顶部透明拖动条代替
+    this.dragBar.style.display = this.draggable && !title ? 'block' : 'none';
+    this.bringToFront();
     // if(isIframe && data && isSameOrigin(url)){
     //   let timeout = 0;
     //   const interval = setInterval(() => {
@@ -266,6 +309,8 @@ export class Dialog {
       showDialog();
     }
     if(!isIframe){
+      // 记录画面 id，用于多弹窗时按 URL 复用
+      this.url = url;
       this.meta2dDiv.style.display = 'block';
       if(!this.dialogMeta2d){
         globalThis.mainMeta2d = globalThis.meta2d;
@@ -311,6 +356,45 @@ export class Dialog {
     }
   }
 
+  get visible(): boolean {
+    return this.box.style.display === 'block';
+  }
+
+  // 置顶：所有弹窗共享递增的 zIndex
+  bringToFront = () => {
+    this.box.style.zIndex = String(++Dialog.zIndex);
+  };
+
+  // 标题栏拖拽：将弹窗位置统一换算为相对遮罩层的 px 坐标后移动
+  private onDragStart = (e: PointerEvent) => {
+    if (!this.draggable || e.button !== 0 || this.close.contains(e.target as Node)) {
+      return;
+    }
+    e.preventDefault();
+    const boxRect = this.box.getBoundingClientRect();
+    const dialogRect = this.dialog.getBoundingClientRect();
+    // 去掉 translate(-50%) 等偏移，避免拖动起始时跳动
+    this.dialog.style.transform = 'none';
+    this.dialog.style.left = dialogRect.left - boxRect.left + 'px';
+    this.dialog.style.top = dialogRect.top - boxRect.top + 'px';
+    const startX = e.clientX - dialogRect.left;
+    const startY = e.clientY - dialogRect.top;
+    // 拖动期间屏蔽 iframe 事件，防止鼠标移入 iframe 后丢失 move/up
+    this.iframe.style.pointerEvents = 'none';
+
+    const onMove = (ev: PointerEvent) => {
+      this.dialog.style.left = ev.clientX - boxRect.left - startX + 'px';
+      this.dialog.style.top = ev.clientY - boxRect.top - startY + 'px';
+    };
+    const onUp = () => {
+      this.iframe.style.pointerEvents = '';
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+    };
+    document.addEventListener('pointermove', onMove);
+    document.addEventListener('pointerup', onUp);
+  };
+
   private formatRectValue(value: number | string): string | undefined {
     if (value === undefined || value === null || value === '') {
       return undefined;
@@ -349,6 +433,7 @@ export class Dialog {
     this.dialog.onclick = undefined;
     this.box.onclick = undefined;
     this.close.onclick = undefined;
+    this.dialog.removeEventListener('pointerdown', this.bringToFront);
     this.dialogMeta2d?.destroy(true);
   }
 }

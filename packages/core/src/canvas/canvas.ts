@@ -300,7 +300,11 @@ export class Canvas {
   canvasImage: CanvasImage;
   canvasImageBottom: CanvasImage;
   magnifierCanvas: MagnifierCanvas;
-  dialog: Dialog;
+  dialogs: Dialog[] = []; // 弹窗实例池，支持同时打开多个弹窗
+  // 兼容旧 API：返回最上层的弹窗
+  get dialog(): Dialog {
+    return this.getTopDialog() || this.dialogs[0];
+  }
   autoPolylineFlag: boolean = false; //标记open不自动计算
 
   stopPropagation = (e: MouseEvent) => {
@@ -351,7 +355,7 @@ export class Canvas {
     };
     this.popconfirm = new Popconfirm(parentElement, store);
 
-    this.dialog = new Dialog(parentElement, store);
+    this.dialogs.push(new Dialog(parentElement, store));
     this.title = new Title(parentElement);
 
     if (this.store.options.scroll) {
@@ -608,6 +612,35 @@ export class Canvas {
     }
   };
 
+  // 获取当前可见且层级最高的弹窗
+  getTopDialog(): Dialog | undefined {
+    let top: Dialog | undefined;
+    this.dialogs.forEach((d) => {
+      if (d.visible && (!top || +d.box.style.zIndex > +top.box.style.zIndex)) {
+        top = d;
+      }
+    });
+    return top;
+  }
+
+  /**
+   * 打开弹窗，支持多开：
+   * 1. 同 URL 的弹窗已打开则复用（置顶并刷新）
+   * 2. 否则复用已关闭的弹窗实例
+   * 3. 都没有则新建
+   */
+  showDialog(...args: Parameters<Dialog['show']>) {
+    const url = args[1];
+    let dialog =
+      this.dialogs.find((d) => d.visible && d.url === url) ||
+      this.dialogs.find((d) => !d.visible);
+    if (!dialog) {
+      dialog = new Dialog(this.parentElement, this.store);
+      this.dialogs.push(dialog);
+    }
+    return dialog.show(...args);
+  }
+
   onMessage = (e: MessageEvent) => {
     if (
       !e.data || (typeof e.data === 'string' && (
@@ -619,16 +652,21 @@ export class Canvas {
 
     let data = typeof e.data === 'string' ? JSON.parse(e.data): e.data;
     if (typeof data === 'object') {
-      if(data.name === 'onload'){
-        this.dialog.iframe.contentWindow.postMessage(
-          JSON.stringify({
-            name:'dialog',
-            data:this.dialog.data
-          }),
-        '*');
-      }
-      if(data.name === 'closeDialog'){
-        this.dialog.hide();
+      if(data.name === 'onload' || data.name === 'closeDialog'){
+        // 按消息来源定位弹窗，找不到时退回最上层弹窗（兼容旧行为）
+        const dialog = this.dialogs.find((d) => d.visible && d.iframe.contentWindow === e.source) || this.getTopDialog();
+        if(dialog){
+          if(data.name === 'onload'){
+            dialog.iframe.contentWindow?.postMessage(
+              JSON.stringify({
+                name:'dialog',
+                data:dialog.data
+              }),
+            '*');
+          }else{
+            dialog.hide();
+          }
+        }
       }
       this.parent.doMessageEvent(data.name, JSON.stringify(data.data));
     }else{
@@ -9830,7 +9868,7 @@ export class Canvas {
   destroy() {
     this.scroll && this.scroll.destroy();
     this.tooltip?.destroy();
-    this.dialog?.destroy();
+    this.dialogs.forEach((d) => d.destroy());
     this.title?.destroy();
     this.popconfirm?.destroy();
 
