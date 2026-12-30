@@ -410,6 +410,8 @@ function onData(e: MessageEvent) {
     viewport: { x, y, scale },
     // 分批打开：主线程收到这条（首屏视口）才开始补后批（见 Meta2d.startProgressiveLoad）
     loadSeq: prog?.loadSeq,
+    // 主线程据此区分视口结果属于新图纸还是上一张图纸
+    openSeq: e.data.openSeq,
   });
 }
 

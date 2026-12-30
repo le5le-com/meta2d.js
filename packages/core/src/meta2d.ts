@@ -173,7 +173,7 @@ import { penDefines } from './diagrams';
 import { DynamicComponentManager, DynamicRegisterResult } from './dynamic/manager';
 import type { DynamicComponentDef, DynamicComponentError } from './dynamic/runtime';
 import { elideDefaultAnchors } from './diagrams/base';
-import { baseElementDefines } from './diagrams/base/elements';
+import { baseElementDefines, cacheElements } from './diagrams/base/elements';
 import { initializeMeta2d } from './diagrams/initializer';
 
 import { default as mitt, Emitter } from 'mitt';
@@ -443,7 +443,13 @@ export class Meta2d extends HTMLElement {
   queuedUpdates = new Map<number, Pen[]>();
 
   /** 第几次 open（分批打开用来认出是不是这一次的回话，见 planProgressiveLoad） */
-  private loadSeq = 0;
+  loadSeq = 0;
+  /** 已收到视口结果的那次 open 的序号；与 loadSeq 不等时，inViewPenIds 还是上一张图纸的 */
+  viewSeq = 0;
+  /** 切换图纸时复用的 DOM 图元：新图纸的视口结果返回前保持显示，避免闪烁 */
+  reusedPenIds = new Set<string>();
+  /** 切换图纸期间等待复用的 DOM 元素（iframe、嵌入子画布） */
+  cachedElements = new Set<HTMLElement>();
   /** 分批打开中：还没补给 worker 的后批 */
   private pendingLoad?: {
     seq: number;
@@ -1481,6 +1487,8 @@ export class Meta2d extends HTMLElement {
   open(data?: Meta2dData) {
     // 输入中换数据：先退出输入，否则之后失焦触发的 exitTextInput 会去读已不存在的图元
     this.cancelTextInput();
+    // 先保留 iframe 和嵌入子画布，新图纸中有相同内容时直接复用，避免重新加载
+    cacheElements(this);
     this.clearComponentElements();
     // 换图纸后旧的自适应基准与重算回调失效
     this.resetFillView();
@@ -1589,6 +1597,7 @@ export class Meta2d extends HTMLElement {
         canvasHeight: this.renderCanvas.clientHeight,
         progressive: load && { loadSeq: load.seq, total: load.total, bounds: load.bounds },
         defaultAnchors: elided.mask,
+        openSeq: this.loadSeq,
       });
     } finally {
       elided.restore();
@@ -5429,7 +5438,7 @@ export class Meta2d extends HTMLElement {
     const parentId = val.parentId ?? this.penMap.get(val.id)?.parentId;
     const parent = parentId ? this.penMap.get(parentId) : undefined;
     if (
-      !this.inViewPenIdSet?.has(val.id) ||
+      (!this.inViewPenIdSet?.has(val.id) && !this.reusedPenIds.has(val.id)) ||
       val.visible === false ||
       (parent && !isEffectiveVisible(parent, this.penMap))
     ) {

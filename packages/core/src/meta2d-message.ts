@@ -181,6 +181,27 @@ function onViewRendered(this: Meta2d, e?: MessageEvent) {
   }
 }
 
+/** 视口集合更新后，校正 DOM 图元的显隐；否则要等下一次平移 / 缩放才会刷新 */
+function syncElementsInView(this: Meta2d, viewport?: { x: number; y: number; scale: number }) {
+  // 上一张图纸的结果，或视口已变化的过期结果都不处理，等最新结果到达，避免先隐藏再显示
+  if (
+    this.viewSeq !== this.loadSeq ||
+    !viewport ||
+    viewport.x !== this.data.x ||
+    viewport.y !== this.data.y ||
+    viewport.scale !== this.data.scale
+  ) {
+    return;
+  }
+  this.reusedPenIds.clear();
+  this.componentElementMap.forEach((elem, id) => {
+    // 只处理显隐与视口集合不一致的图元
+    if ((elem.style.visibility === 'hidden') === this.inViewPenIdSet.has(id)) {
+      this.setElementStyle(elem, this.penMap.get(id));
+    }
+  });
+}
+
 async function onUpdateView(this: Meta2d, e: MessageEvent) {
   if (e.data.resizeId && e.data.resizeId !== this.resizeId) {
     return;
@@ -219,6 +240,8 @@ async function onUpdateView(this: Meta2d, e: MessageEvent) {
   // 同时维护 Set 镜像（惰性，第一次查询时才建），供 setElementStyle / snapToPen 做 O(1) 成员判定
   t = probe.now();
   this.setInViewPenIds(e.data.penIds);
+  e.data.openSeq != undefined && (this.viewSeq = e.data.openSeq);
+  syncElementsInView.call(this, e.data.viewport);
   probe.time('main:view:set', t);
   // }
 

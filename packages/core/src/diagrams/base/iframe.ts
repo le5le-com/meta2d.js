@@ -1,26 +1,87 @@
 import { Meta2d } from '../../meta2d';
 import { Pen } from '../../models';
 import { Mode } from '../../types';
+import { moveToTop, resetElement } from './reuse';
 
-const iframes: {
-  [key: string]: HTMLElement;
-} = {};
-
-export function clearIframes() {
-  for (const key in iframes) {
-    iframes[key]?.remove();
-    iframes[key] = null;
-  }
-  iframes;
+interface IframePen extends Pen {
+  /**
+   * 判断是否为同一页面的方式，相同则不重新加载：
+   * - id（默认）：比较地址中的 id 参数，没有 id 参数时比较完整地址
+   * - url：比较完整地址
+   */
+  iframeMatch?: 'id' | 'url';
+  /** iframe 的 allow 属性，如 'camera; microphone'。 */
+  allow?: string;
+  /** iframe 的 referrerPolicy 属性。 */
+  referrerPolicy?: ReferrerPolicy;
+  /** iframe 的 sandbox 属性，如 'allow-scripts allow-same-origin'。 */
+  sandbox?: string;
 }
 
-export function updateIframes(pens: Pen[]) {
-  for (const key in iframes) {
-    if (!pens.some((pen) => pen.name == 'iframe' && pen.iframe == key)) {
-      iframes[key]?.remove();
-      iframes[key] = null;
+/**
+ * 切换图纸前调用：把当前 iframe 容器移出图元表，避免随旧图元一起销毁。
+ * 容器必须一直留在 DOM 中，iframe 移出后再插入会重新加载。
+ */
+export function cacheIframes(meta2d: Meta2d) {
+  for (const pen of meta2d.penMap.values()) {
+    const div = pen.type === 'iframe' && meta2d.componentElementMap.get(pen.id);
+    if (!div || div.children[0]?.tagName !== 'IFRAME') {
+      continue;
     }
+    if (div.hasAttribute(OPERATIONAL_RECT_ATTR)) {
+      closeOperationalRect(meta2d, div);
+    }
+    meta2d.componentElementMap.delete(pen.id);
+    meta2d.cachedElements.add(div);
   }
+}
+
+function getIframeKey(url: string, match: IframePen['iframeMatch']): string {
+  if (match === 'url') {
+    return url;
+  }
+  try {
+    return new URL(url, window.location.href).searchParams.get('id') || url;
+  } catch {
+    return url;
+  }
+}
+
+function isSameIframe(pen: IframePen, iframe: Element, url: string) {
+  const src = iframe.getAttribute('src') || '';
+  return getIframeKey(src, pen.iframeMatch) === getIframeKey(url, pen.iframeMatch);
+}
+
+// 取出可复用的 iframe 容器，并清除旧图元留下的样式和可操作区域
+function takeCachedIframe(meta2d: Meta2d, pen: IframePen, parent: HTMLElement): HTMLElement | undefined {
+  if (!pen.iframe) {
+    return undefined;
+  }
+  // 权限等属性只在加载时生效，不一致时不能复用
+  const matched = Array.from(meta2d.cachedElements).filter((div) => {
+    const iframe = div.children[0];
+    return (
+      iframe?.tagName === 'IFRAME' &&
+      div.parentElement === parent &&
+      isSameIframe(pen, iframe, pen.iframe) &&
+      (iframe.getAttribute('allow') || '') === (pen.allow || '') &&
+      (iframe.getAttribute('referrerpolicy') || '') === (pen.referrerPolicy || '') &&
+      (iframe.getAttribute('sandbox') || '') === (pen.sandbox || '') &&
+      iframe.getAttribute('scrolling') === (pen.scrolling || 'no')
+    );
+  });
+  // 存在多个相同 id 时，优先使用完整地址一致的
+  const div = matched.find((item) => item.children[0].getAttribute('src') === pen.iframe) || matched[0];
+  if (!div) {
+    return undefined;
+  }
+  meta2d.cachedElements.delete(div);
+
+  removeAllButFirst(div);
+  div.removeAttribute(OPERATIONAL_RECT_ATTR);
+  resetElement(div);
+  (div.children[0] as HTMLElement).style.pointerEvents = '';
+  return div;
 }
 
 export const iframeDefine = {
@@ -32,13 +93,15 @@ export const iframeDefine = {
   toPng,
 };
 
-function create(this: Meta2d, pen: Pen) {
+function create(this: Meta2d, pen: IframePen) {
   let div = this.componentElementMap.get(pen.id);
   if (div) {
     return div;
   }
 
-  div = document.createElement('div');
+  const parent = pen.isBottom ? this.bottomElement : this.topElement;
+  const cachedDiv = takeCachedIframe(this, pen, parent);
+  div = cachedDiv || document.createElement('div');
   div.style.position = 'absolute';
   div.style.outline = 'none';
   const scale = this.data.scale;
@@ -47,29 +110,58 @@ function create(this: Meta2d, pen: Pen) {
   div.style.width = pen.width * scale + 'px';
   div.style.height = pen.height * scale + 'px';
 
+  if (cachedDiv) {
+    moveToTop(this, div);
+  } else {
+    div.appendChild(createContent(this, pen, pen.iframe, div));
+    parent.appendChild(div);
+  }
+  this.componentElementMap.set(pen.id, div);
+  if (cachedDiv) {
+    // 立即应用新图元的层级、旋转等样式，并在视口结果返回前保持显示
+    this.reusedPenIds.add(pen.id);
+    this.setElementStyle(div, pen);
+  }
+  generateAroundDiv.call(this, pen);
+}
+
+// 创建容器的首个子元素：有地址时为 iframe，无地址时为占位内容
+function createContent(meta2d: Meta2d, pen: IframePen, url: string, div: HTMLElement): HTMLElement {
+  if (!url) {
+    const placeholder = document.createElement('div');
+    placeholder.style.width = '100%';
+    placeholder.style.height = '100%';
+    placeholder.style.boxSizing = 'border-box';
+    placeholder.style.display = 'flex';
+    placeholder.style.alignItems = 'center';
+    placeholder.style.justifyContent = 'center';
+    placeholder.style.backgroundColor = '#f5f5f5';
+    placeholder.style.border = '1px dashed #d9d9d9';
+    placeholder.style.color = '#999';
+    placeholder.style.fontSize = '14px';
+    placeholder.textContent = '请配置 iframe 地址';
+    return placeholder;
+  }
+
   const iframe = document.createElement('iframe');
   iframe.style.width = '100%';
   iframe.style.height = '100%';
   iframe.scrolling = pen.scrolling || 'no';
   iframe.frameBorder = '0';
   iframe.style.border = 'none';
-  iframe.src = pen.iframe;
   iframe.allowFullscreen = true;
-  div.appendChild(iframe);
+  // 权限相关属性必须在设置 src 之前配置，否则对首次加载不生效
+  pen.allow && (iframe.allow = pen.allow);
+  pen.referrerPolicy && (iframe.referrerPolicy = pen.referrerPolicy);
+  pen.sandbox && iframe.setAttribute('sandbox', pen.sandbox);
+  iframe.src = url;
   iframe.onload = () => {
     iframe.setAttribute('document.domain', '');
   };
-  if (pen.isBottom) {
-    this.bottomElement.appendChild(div);
-  } else {
-    this.topElement.appendChild(div);
-  }
-  this.componentElementMap.set(pen.id, div);
-  generateAroundDiv.call(this, pen);
-
   iframe.onmouseleave = () => {
-    closeOperationalRect(this, div);
+    closeOperationalRect(meta2d, div);
   };
+  return iframe;
 }
 
 function mouseMove(this: Meta2d, _pen: Pen, e: any) {
@@ -93,14 +185,24 @@ function mouseMove(this: Meta2d, _pen: Pen, e: any) {
   }
 }
 
-function beforeUpdate(this: Meta2d, pen: Pen, oldPen: Pen) {
+function beforeUpdate(this: Meta2d, pen: IframePen, oldPen: Pen) {
   const value: any = pen.__val;
   if (!value) {
     return;
   }
   const div = this.componentElementMap.get(pen.id);
-  if (value.iframe && div) {
-    (div.children[0] as HTMLIFrameElement).src = value.iframe;
+  if (value.iframe !== undefined && div) {
+    const content = div.children[0] as HTMLElement;
+    if (value.iframe && content.tagName === 'IFRAME') {
+      if (!isSameIframe(pen, content, value.iframe)) {
+        (content as HTMLIFrameElement).src = value.iframe;
+      }
+    } else {
+      // 有无地址发生切换：只替换首个子元素，保留四周的可操作区域 div 及当前鼠标交互状态
+      const newContent = createContent(this, pen, value.iframe, div);
+      newContent.style.pointerEvents = content.style.pointerEvents;
+      div.replaceChild(newContent, content);
+    }
   }
 
   if (
@@ -189,6 +291,10 @@ function destroy(this: Meta2d, pen: Pen) {
   if (div) {
     div.remove();
     this.componentElementMap.delete(pen.id);
+    // 移除 DOM 后不会再触发 mouseleave，需主动恢复画布的鼠标事件
+    if (div.hasAttribute(OPERATIONAL_RECT_ATTR)) {
+      closeOperationalRect(this, div);
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import { createMeta2d, type Meta2d } from '../../meta2d';
 import type { Pen } from '../../models';
 import { Mode } from '../../types';
+import { moveToTop, resetElement } from './reuse';
 
 interface Le5leMeta2dPen extends Pen {
   /** 当前嵌入图纸的数据标识。 */
@@ -12,6 +13,8 @@ interface LoadState {
   dataId?: string;
   registration?: Promise<void>;
   loaded?: boolean;
+  /** 已成功打开的图纸标识；加载中或加载失败时与 dataId 不同。 */
+  loadedDataId?: string;
   fitFrame?: number;
 }
 
@@ -44,6 +47,62 @@ interface EventHost extends HTMLElement {
 
 /** 每个父画布中的嵌入图元分别维护请求状态，避免不同图元之间相互覆盖。 */
 const loadStates = new WeakMap<Meta2d, Map<string, LoadState>>();
+/** 等待复用的子画布容器对应的加载状态。 */
+const cachedStates = new WeakMap<HTMLElement, LoadState>();
+
+/**
+ * 切换图纸前调用：保留已加载完成的子画布，避免随旧图元一起销毁。
+ * 加载中的不保留，旧请求返回后会按旧图元 id 校验并丢弃。
+ */
+export function cacheSubMeta2ds(meta2d: Meta2d) {
+  const states = loadStates.get(meta2d);
+  states?.forEach((state, penId) => {
+    const host = meta2d.componentElementMap.get(penId);
+    if (!host || !state.dataId || state.loadedDataId !== state.dataId) {
+      return;
+    }
+    cachedStates.set(host, state);
+    meta2d.cachedElements.add(host);
+    meta2d.componentElementMap.delete(penId);
+    states.delete(penId);
+  });
+}
+
+// 复用 dataId 相同的子画布，并把加载状态转到新图元
+function reuseHost(meta2d: Meta2d, pen: Le5leMeta2dPen): HTMLElement | undefined {
+  const parent = pen.isBottom ? meta2d.bottomElement : meta2d.topElement;
+  const host = Array.from(meta2d.cachedElements).find(
+    (elem) => elem.parentElement === parent && pen.dataId && cachedStates.get(elem)?.dataId === pen.dataId,
+  );
+  if (!host) {
+    return undefined;
+  }
+
+  meta2d.cachedElements.delete(host);
+  loadStates.get(meta2d).set(pen.id, cachedStates.get(host));
+  cachedStates.delete(host);
+  meta2d.componentElementMap.set(pen.id, host);
+
+  resetElement(host);
+  setHostRect(meta2d, pen, host);
+  moveToTop(meta2d, host);
+  setDataLoader(meta2d, getChild(meta2d, pen.id));
+  // 视口结果返回前保持显示，避免闪烁
+  meta2d.reusedPenIds.add(pen.id);
+  meta2d.setElementStyle(host, pen);
+  return host;
+}
+
+// 自定义元素默认宽高为宿主的 100%，外层容器负责按图元矩形定位，避免覆盖父画布。
+function setHostRect(meta2d: Meta2d, pen: Pen, host: HTMLElement) {
+  const scale = meta2d.data.scale || 1;
+  host.style.position = 'absolute';
+  host.style.left = `${pen.x * scale + meta2d.data.x}px`;
+  host.style.top = `${pen.y * scale + meta2d.data.y}px`;
+  host.style.width = `${pen.width * scale}px`;
+  host.style.height = `${pen.height * scale}px`;
+  host.style.overflow = 'hidden';
+}
 
 export const le5leMeta2dDefine = {
   type: 'le5le-meta2d',
@@ -63,20 +122,18 @@ function create(this: Meta2d, pen: Pen): HTMLElement | void {
     return existing;
   }
 
+  const reused = reuseHost(this, pen);
+  if (reused) {
+    return reused;
+  }
+
   // 嵌入图元也可以在未由宿主显式调用 createMeta2d 时独立使用。
   if (!globalThis.customElements?.get('le5le-meta2d')) {
     createMeta2d();
   }
 
   const host = document.createElement('div') as EventHost;
-  // 自定义元素默认宽高为宿主的 100%，外层容器负责按图元矩形定位，避免覆盖父画布。
-  const scale = this.data.scale || 1;
-  host.style.position = 'absolute';
-  host.style.left = `${pen.x * scale + this.data.x}px`;
-  host.style.top = `${pen.y * scale + this.data.y}px`;
-  host.style.width = `${pen.width * scale}px`;
-  host.style.height = `${pen.height * scale}px`;
-  host.style.overflow = 'hidden';
+  setHostRect(this, pen, host);
   // 等待父画布计算 inViewPenIds 后由 setElementStyle 决定是否显示。
   host.style.visibility = 'hidden';
   addEventIsolation(this, host);
@@ -245,6 +302,7 @@ async function loadData(meta2d: Meta2d, pen: Le5leMeta2dPen, child: Meta2d, data
     child.setMode(Mode.Run);
     child.open(data);
     state.loaded = true;
+    state.loadedDataId = dataId;
     child.resize();
     scheduleFitView(state, meta2d.componentElementMap.get(pen.id), child);
   } catch (error) {
