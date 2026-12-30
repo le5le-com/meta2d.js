@@ -4374,9 +4374,14 @@ export async function setElemImg(pen: Pen, elem: HTMLElement) {
   if (!elem) {
     return;
   }
-  //https://github.com/niklasvh/html2canvas
-  if(globalThis.html2canvas){
-    const canvas = await globalThis.html2canvas(elem)
+  // 元素隐藏或无尺寸时 snapdom 会返回空白图，跳过以免覆盖已有图片
+  const { width, height } = elem.getBoundingClientRect();
+  if (!width || !height) {
+    return;
+  }
+  //https://github.com/zumerlab/snapdom
+  if(globalThis.snapdom){
+    const canvas = await globalThis.snapdom.toCanvas(elem);
     if (canvas) {
       const img = new Image();
       img.src = canvas.toDataURL('image/png', 0.1);
