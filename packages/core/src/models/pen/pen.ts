@@ -26,7 +26,7 @@ export interface Pen extends Rect {
   tags?: string[];
   name?: string;
   visible?: boolean; // 仅visible == false表示不可见
-  interactive?: InteractiveType; // 是否具有hover或focus(active)交互状态
+  interactive?: InteractiveType; // 位标志：是否具有hover或focus(active)交互状态、是否忽略鼠标事件
   locked?: boolean; // 用于编辑模式下禁止被拖拽
   color?: string; // 默认前景颜色
   backgrounds?: Background[];

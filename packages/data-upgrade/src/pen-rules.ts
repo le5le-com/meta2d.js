@@ -1,4 +1,4 @@
-import { InputMode, Pen, TextDecoration, TextVertical, TextWrap, TextAlign } from '@meta2d/core';
+import { InputMode, InteractiveType, Pen, TextDecoration, TextVertical, TextWrap, TextAlign } from '@meta2d/core';
 import { convertIconGradient } from './gradient';
 import { convertProps, renameKey } from './props';
 import { ReportField } from './report';
@@ -524,6 +524,26 @@ const converRules: PenRule[] = [
         return 0;
       }
       return pen.shadowBlur;
+    },
+  },
+  {
+    // 1.0 的 locked: 10（LockState.Disable）不响应任何鼠标事件；2.0 的 locked 只在编辑模式生效，需补充忽略事件标志
+    target: 'interactive',
+    source: 'locked',
+    convert: (newPen: any, pen: any) => {
+      newPen.locked = pen.locked;
+      if (pen.locked === 10) {
+        newPen.interactive |= InteractiveType.IgnoreEvent;
+      }
+    },
+  },
+  {
+    target: 'interactive',
+    source: 'ignoreEvent',
+    convert: (newPen: any, pen: any) => {
+      if (pen.ignoreEvent === true) {
+        newPen.interactive |= InteractiveType.IgnoreEvent;
+      }
     },
   },
 ];

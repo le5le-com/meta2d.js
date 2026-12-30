@@ -5476,7 +5476,7 @@ export class Meta2d extends HTMLElement {
     if (val.locked || this.options.mode === Mode.Run) {
       elem.style.userSelect = 'initial';
       elem.style.pointerEvents = 'initial';
-      if (val.name === 'gif') {
+      if (val.name === 'gif' || val.interactive & InteractiveType.IgnoreEvent) {
         elem.style.userSelect = 'none';
         elem.style.pointerEvents = 'none';
       }

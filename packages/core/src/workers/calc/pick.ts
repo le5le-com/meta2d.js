@@ -4,6 +4,7 @@ import {
   getBoundary,
   getCurveSegmentPoints,
   hasLineCrossSegment,
+  InteractiveType,
   getBoundingCPs,
   onSegment,
   Pen,
@@ -561,6 +562,10 @@ export function pick(
     item = pens[i];
     if (item.id === drawingLine) {
       item = undefined;
+      continue;
+    }
+    // 运行模式下忽略鼠标事件的图元不参与命中，继续查找下层图元（如被遮挡的 iframe）
+    if (!edit && item.interactive & InteractiveType.IgnoreEvent) {
       continue;
     }
     x = _x;

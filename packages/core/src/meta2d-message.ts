@@ -17,6 +17,7 @@ import {
   mouseEnterFns,
   mouseLeaveFns,
   EventType,
+  InteractiveType,
   patchClone,
   PatchFlag,
   Pen,
@@ -618,7 +619,11 @@ function onPick(this: Meta2d, e: MessageEvent) {
       // 被其他协作者占用的图元同样显示禁止光标
       const occupied = this.hover.id && this.getPenOccupier(this.penMap.get(this.hover.id));
       this.topElement.style.cursor =
-        this.hover.disabled === true || occupied ? 'not-allowed' : this.hover.interactive ? 'pointer' : 'default';
+        this.hover.disabled === true || occupied
+          ? 'not-allowed'
+          : this.hover.interactive & ~InteractiveType.IgnoreEvent
+            ? 'pointer'
+            : 'default';
     }
     if (this.hover.interactive) {
       this.renderWorker.postMessage({
