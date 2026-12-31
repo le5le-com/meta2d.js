@@ -288,6 +288,10 @@ export class ViewMap {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    // 文本输入中禁止通过鹰眼平移画布；不阻止默认行为，让输入框正常失焦并结束输入
+    if (this.parent.textInputting) {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     this.isDown = true;
@@ -328,6 +332,10 @@ export class ViewMap {
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    // 文本输入中禁止缩放画布
+    if (this.parent.textInputting) {
+      return;
+    }
     const point = this.getMapPoint(e);
     const topRect = this.parent.topElement.getBoundingClientRect();
     const scale = this.parent.data.scale || 1;

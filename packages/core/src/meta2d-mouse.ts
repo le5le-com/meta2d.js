@@ -1845,6 +1845,13 @@ export function handleWheel(this: Meta2d, e: WheelEvent): void {
     return;
   }
 
+  // 文本输入中禁止缩放、滚动画布，避免输入框与图元错位
+  if (this.textInputting) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
+
   if (this.hover && wheelFns[this.hover.type] && wheelFns[this.hover.type].call(this, this.hover, e) === false) {
     return;
   }
@@ -2799,6 +2806,11 @@ export function handleTouchmove(this: Meta2d, event: TouchEvent) {
  * 处理双指手势（缩放/平移）
  */
 function handleTwoFingerGesture(this: Meta2d, event: TouchEvent): void {
+  // 文本输入中禁止缩放、平移画布
+  if (this.textInputting) {
+    return;
+  }
+
   const touches = event.touches;
 
   const stateMachine = (this as any).interactionStateMachine as InteractionStateMachine;

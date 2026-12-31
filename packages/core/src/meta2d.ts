@@ -5286,7 +5286,13 @@ export class Meta2d extends HTMLElement {
     }
 
     // 输入内容超出输入框后，鼠标滚轮用于在框内滚动查看，不能冒泡到画布触发缩放/平移。
-    this.inputElement.onwheel = (e: WheelEvent) => e.stopPropagation();
+    this.inputElement.onwheel = (e: WheelEvent) => {
+      e.stopPropagation();
+      // 阻止 Ctrl + 滚轮触发浏览器页面缩放
+      if (e.ctrlKey) {
+        e.preventDefault();
+      }
+    };
     if (!getTextLayoutWidth(pen) || pen.textWrap === TextWrap.Line) {
       this.inputElement.style.whiteSpace = 'pre';
     } else if (pen.textWrap === TextWrap.Nowrap) {
