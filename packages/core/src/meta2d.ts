@@ -3825,6 +3825,16 @@ export class Meta2d extends HTMLElement {
       }
     }
 
+    // 自适应文字修改字号后，图元尺寸（即背景范围）跟随文字重算；同时显式设置了位置或尺寸时以设置值为准
+    for (const [pen, val] of oldPenMap) {
+      if (val.fontSize === undefined || pen.type !== 'text' || !pen.textAutoSize || rectKeys.some((key) => val[key] !== undefined)) {
+        continue;
+      }
+      const rect = this.calcTextAutoSizeAfterInput({ ...pen, fontSize: val.fontSize }, val.text ?? pen.text);
+      // 按 tag 批量更新时多个图元共用同一个 val，必须复制后再写入各自的尺寸
+      rect && oldPenMap.set(pen, { ...val, ...rect });
+    }
+
     // 按图层排序
     const oldPens = Array.from(oldPenMap.keys());
 
@@ -5126,7 +5136,8 @@ export class Meta2d extends HTMLElement {
     // 隐藏文字
     this.calcWorker.postMessage({
       action: WorkerMessage.CalcPenBoundary,
-      pens: this.activePens,
+      // 重绘正在输入的图元；选中的可能是连线，水平/垂直时其包围盒盖不住子文字，会留下残影
+      pens: [pen],
       render: true,
       inputtingPen: pen.id,
     });
